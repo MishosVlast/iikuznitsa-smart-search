@@ -78,7 +78,7 @@ def format_result(result):
     )
 
 
-def page(query="", result=None, message=""):
+def page(query="", result=None, message="", extra=""):
     notice = f'<p role="alert">{escape(message)}</p>' if message else ""
     content = format_result(result) if result is not None else ""
     return f"""<!doctype html>
@@ -125,7 +125,7 @@ section {{ margin-top: 2rem }}
 <button>Найти</button>
 </div>
 </form>
-{notice}{content}
+{notice}{content}{extra}
 </main></body></html>""".encode()
 
 
@@ -135,27 +135,34 @@ def read_event(journal, request_id):
     ).fetchone()
 
 
-def save_result(journal, catalog, request_id, query):
+def insert_result(journal, request_id, query, result):
+    return journal.execute(
+        """INSERT INTO search_events VALUES (?, ?, ?, ?, ?, ?, ?)
+           ON CONFLICT(request_id) DO NOTHING""",
+        (
+            request_id, datetime.now(timezone.utc).isoformat(), query,
+            json.dumps(result["interpretation"], ensure_ascii=False),
+            json.dumps([card["id"] for card in result["results"]]),
+            result["status"], json.dumps(result, ensure_ascii=False),
+        ),
+    ).rowcount
+
+
+def save_result(journal, catalog, request_id, query, engine=search):
     existing = read_event(journal, request_id)
     if existing is None:
-        result = search(catalog, query)
+        result = engine(catalog, query)
         # A concurrent replay can finish first. Its committed result wins.
         with journal:
-            journal.execute(
-                """INSERT INTO search_events VALUES (?, ?, ?, ?, ?, ?, ?)
-                   ON CONFLICT(request_id) DO NOTHING""",
-                (
-                    request_id, datetime.now(timezone.utc).isoformat(), query,
-                    json.dumps(result["interpretation"], ensure_ascii=False),
-                    json.dumps([card["id"] for card in result["results"]]),
-                    result["status"], json.dumps(result, ensure_ascii=False),
-                ),
-            )
+            insert_result(journal, request_id, query, result)
         existing = read_event(journal, request_id)
     return existing[0] == query
 
 
 class SearchHandler(BaseHTTPRequestHandler):
+    engine = staticmethod(search)
+    load_result = staticmethod(read_event)
+
     def send_page(self, status, **values):
         body = page(**values)
         self.send_response(status)
@@ -179,27 +186,32 @@ class SearchHandler(BaseHTTPRequestHandler):
             return
         try:
             with closing(sqlite3.connect(self.server.journal)) as journal:
-                row = read_event(journal, request_id)
+                row = self.load_result(journal, request_id)
         except sqlite3.Error:
             self.send_page(503, message="Журнал временно недоступен. Повторите попытку.")
             return
         if row is None:
             self.send_error(404)
             return
+        self.result_id = request_id
         self.send_page(200, query=row[0], result=json.loads(row[1]))
 
-    def do_POST(self):
-        if self.path != "/search":
-            self.send_error(404)
-            return
+    def read_form(self):
         size = self.headers.get("Content-Length", "")
         if not size.isdecimal() or len(size) > 4 or int(size) > 4096:
             self.send_error(400)
             return
         try:
-            form = parse_qs(self.rfile.read(int(size)).decode("utf-8"), max_num_fields=4)
+            return parse_qs(self.rfile.read(int(size)).decode("utf-8"), max_num_fields=4)
         except ValueError:
             self.send_error(400)
+
+    def do_POST(self):
+        if self.path != "/search":
+            self.send_error(404)
+            return
+        form = self.read_form()
+        if form is None:
             return
 
         query = form.get("query", [""])[0].strip()
@@ -211,7 +223,7 @@ class SearchHandler(BaseHTTPRequestHandler):
         try:
             with closing(sqlite3.connect(self.server.journal)) as journal:
                 with closing(sqlite3.connect(self.server.catalog_uri, uri=True)) as catalog:
-                    same_query = save_result(journal, catalog, request_id, query)
+                    same_query = save_result(journal, catalog, request_id, query, self.engine)
         except sqlite3.Error:
             self.send_page(503, query=query, message="Поиск временно недоступен. Повторите попытку.")
             return
@@ -219,13 +231,16 @@ class SearchHandler(BaseHTTPRequestHandler):
             self.send_page(409, query=query, message="Форма устарела. Отправьте запрос ещё раз.")
             return
 
+        self.redirect_result(request_id)
+
+    def redirect_result(self, request_id):
         self.send_response(303)
         self.send_header("Location", f"/?result={request_id}")
         self.end_headers()
 
 
-def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+def main(handler=SearchHandler, schema=(), description=__doc__):
+    parser = argparse.ArgumentParser(description=description)
     parser.add_argument("catalog", type=Path)
     parser.add_argument("journal", type=Path)
     parser.add_argument("--port", type=int, default=8765)
@@ -241,8 +256,10 @@ def main():
     with closing(sqlite3.connect(journal)) as db:
         with db:
             db.execute(SCHEMA)
+            for statement in schema:
+                db.execute(statement)
 
-    with ThreadingHTTPServer(("127.0.0.1", args.port), SearchHandler) as server:
+    with ThreadingHTTPServer(("127.0.0.1", args.port), handler) as server:
         server.journal = journal
         server.catalog_uri = catalog.as_uri() + "?mode=ro"
         print(f"http://127.0.0.1:{server.server_port}", flush=True)

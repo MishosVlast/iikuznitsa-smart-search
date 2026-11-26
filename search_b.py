@@ -181,7 +181,11 @@ def search(db, query):
     known_id = None
     if query.isdecimal() and db.execute("SELECT id FROM offers WHERE id = ?", (query,)).fetchone():
         known_id = query
-    intent = interpret(query, known_id)
+    return search_intent(db, interpret(query, known_id))
+
+
+def search_intent(db, intent):
+    intent = intent.copy()
     cards = []
     seen_urls = set()
     rejected = {}
