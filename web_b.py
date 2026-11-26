@@ -40,6 +40,11 @@ def format_result(result):
     intent = result["interpretation"]
     target = intent["target"] or "Поиск по названию"
     conditions = [intent["role"], *intent["purpose"], *intent["versions"], *intent["terms"]]
+    if intent.get("duration_months") is not None:
+        duration = {"license": "Срок лицензии", "support": "Срок поддержки"}.get(
+            intent.get("duration_field"), "Срок",
+        )
+        conditions.append(f'{duration} {intent["duration_months"]} мес.')
     if intent["offer_id"]:
         conditions.insert(0, f'SKU {intent["offer_id"]}')
 
