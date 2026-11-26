@@ -1,0 +1,31 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Synthetic fixture. Offer IDs, version 9.91 and paths are invented.
+     The expected store host and Astra family ID are part of the engine contract. -->
+<yml_catalog date="2026-11-26 00:00">
+  <shop>
+    <categories><category id="1">Учебные карточки</category></categories>
+    <offers>
+      <offer id="990001" group_id="121231" available="true">
+        <name>Astra Linux Special Edition 9.91 — учебная лицензия</name>
+        <url>https://store.softline.ru/iikuznitsa-fixture/990001</url>
+        <categoryId>1</categoryId>
+        <param name="Тип лицензии">Полная версия</param>
+        <param name="Назначение">Рабочая станция</param>
+      </offer>
+      <offer id="990002" group_id="121231" available="true">
+        <name>Astra Linux Special Edition 9.91 — учебная поддержка</name>
+        <url>https://store.softline.ru/iikuznitsa-fixture/990002</url>
+        <categoryId>1</categoryId>
+        <param name="Тип лицензии">Техподдержка</param>
+        <param name="Назначение">Рабочая станция</param>
+      </offer>
+      <offer id="990003" group_id="121231" available="true">
+        <name>Astra Linux Special Edition 9.91 — учебная серверная лицензия</name>
+        <url>https://store.softline.ru/iikuznitsa-fixture/990003</url>
+        <categoryId>1</categoryId>
+        <param name="Тип лицензии">Полная версия</param>
+        <param name="Назначение">Сервер</param>
+      </offer>
+    </offers>
+  </shop>
+</yml_catalog>
