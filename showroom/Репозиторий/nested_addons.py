@@ -1,6 +1,8 @@
 """Browse complementary tasks and models from a prepared, verified catalog slice."""
 from collections import defaultdict
 
+AA_KEYBOARD_SOURCE = "https://support.logi.com/hc/fr-be/articles/360023464113-Wireless-Touch-Keyboard-K400-Plus-Technical-Specifications"
+
 # The text describes the buyer's next task and the conditions to check.
 TASKS = {
     'toner': ('Заменить закончившийся тонер', 'В описании картриджа указана выбранная модель принтера. Сверьте артикул, ресурс и производителя расходника перед заказом.'),
@@ -8,6 +10,7 @@ TASKS = {
     'ink': ('Заправить нужный цвет', 'Выберите цвет, который заканчивается. Для этой модели Canon используется серия GI-490.'),
     'layout': ('Подготовить свой макет к печати', 'Если вы регулярно выпускаете памятки и таблички со своей графикой, редактор поможет разместить текст и рисунки в размер листа. Сверьте требования к ОС и условия лицензии.'),
     'battery': ('Держать запасную батарейку AA', 'Когда беспроводное устройство разрядится во время работы, замените элемент. Проверьте маркировку AA (LR6) и полярность.'),
+    'aa_keyboard': ('Управлять компьютером у экрана', 'Если нужна беспроводная клавиатура с тачпадом для компьютера у экрана, Logitech K400 Plus использует две батарейки AA. Проверьте поддержку ОС и свободный порт USB для приёмника.'),
     'internal_disk': ('Установить диск в отсек NAS', 'Для WD Red Plus 4 ТБ сверьте артикул WD40EFPX с таблицей совместимости именно вашей модели и ревизии.'),
     'film': ('Защитить лист плёнкой', 'Подберите пакет по формату документа и допустимой толщине плёнки в паспорте ламинатора.'),
     'binder': ('Собрать страницы в брошюру', 'Когда комплект состоит из нескольких листов, скрепите их пружиной. Сверьте формат, объём блока и возможности переплётчика.'),
@@ -57,7 +60,8 @@ PLANS = {
  'slides':'hdmi monitor headset camera stand',
  'backup_module':'backup disk nas ups ticket lan switch flash', 'ink':'printer cutter laminator layout binder shredder',
  'drum':'printer toner shredder cutter binder laminator', 'toner':'printer shredder cutter binder laminator', 'internal_disk':'nas ups disk backup lan switch ticket',
- 'battery':'slides mouse pad hdmi monitor', 'usbprint':'printer scanner hub cutter binder laminator shredder ocr',
+ 'battery':'slides mouse pad hdmi monitor aa_keyboard', 'aa_keyboard':'mouse pad stand hub monitor',
+ 'usbprint':'printer scanner hub cutter binder laminator shredder ocr',
  'disk_cable':'disk hub backup nas flash ups', 'training':'headset camera monitor slides ticket',
  'security':'backup nas ups ticket disk','sign':'scanner disk shredder ocr printer',
  'film':'laminator cutter printer layout binder scanner shredder', 'binder':'comb cover printer cutter layout scanner shredder',
@@ -78,6 +82,7 @@ EXACT_TARGETS = {
     ('disk_cable', 'disk'): {'256290'},
     ('battery', 'slides'): {'423942', '423943'},
     ('battery', 'mouse'): {'515719'},
+    ('battery', 'aa_keyboard'): {'511033'},
 }
 
 PAIR_COPY = {
@@ -85,7 +90,7 @@ PAIR_COPY = {
     ('backup_module', 'switch'): ('Выделить порт для хранилища резервных копий', 'Если сетевому хранилищу и компьютеру не хватает портов в локальной сети, подберите коммутатор по скорости и числу подключений.'),
     ('backup_module', 'flash'): ('Взять с собой инструкции по восстановлению', 'Сохраните на отдельной флешке инструкцию и разрешённые к переносу файлы конфигурации. Ключи доступа храните по правилам организации.'),
     ('battery', 'slides'): ('Использовать AA в пульте для презентаций', 'В A4Tech LP15 устанавливается одна батарейка AA. Такой пульт пригодится, если докладчик переключает слайды вдали от компьютера.'),
-    ('battery', 'mouse'): ('Питать беспроводную мышь от AA', 'Для рабочего места без провода у Logitech B170 используется одна батарейка AA. При покупке новой мыши проверьте, есть ли батарейка в комплекте.'),
+    ('battery', 'mouse'): ('Подключить беспроводную мышь с питанием от AA', 'Если нужна беспроводная мышь, Logitech B170 использует одну батарейку AA. Проверьте комплект и наличие свободного USB-порта для приёмника.'),
     ('battery', 'pad'): ('Подготовить стол для беспроводной мыши', 'Если батарейки покупаете для оптической мыши, а на глянцевом столе скачет указатель, положите под неё коврик.'),
     ('battery', 'hdmi'): ('Вывести слайды на экран переговорной', 'Если батарейка нужна для пульта докладчика, проверьте и подключение экрана. При наличии HDMI на обоих устройствах подберите кабель нужной длины.'),
     ('backup_module', 'backup'): ('Установить базовую программу для модуля', 'Для работы этого модуля нужна подходящая редакция Handy Backup. Проверьте действующую лицензию и версию программы перед покупкой второй лицензии.'),
@@ -127,7 +132,7 @@ def nested_cards(db, sku, excluded):
         return []
     base_role, film_ok = base
     roles = PLANS[base_role].split()
-    if sku in {'423942','423943','515719'}:
+    if sku in {'423942','423943','515719','511033'}:
         roles.insert(0,'battery')
     if sku in {'489030','540315'}:
         roles.insert(0,'internal_disk')
@@ -183,7 +188,10 @@ def nested_cards(db, sku, excluded):
             for model in models:
                 cards.append(dict(**model, task='Чернила Canon GI-490', reason=reason, kind='g3410_ink'))
         else:
-            cards.append(dict(**models[0], task=task, reason=reason, kind='nested_task', other_models=models[1:]))
+            card = dict(**models[0], task=task, reason=reason, kind='nested_task', other_models=models[1:])
+            if role == 'aa_keyboard':
+                card["source"] = AA_KEYBOARD_SOURCE
+            cards.append(card)
         tasks_shown += 1
         if tasks_shown == 4:
             break

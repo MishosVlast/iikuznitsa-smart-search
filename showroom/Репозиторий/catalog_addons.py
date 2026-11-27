@@ -174,6 +174,20 @@ def backup_modules(db, base, vendor, edition, excluded):
     return list(options.values())
 
 
+def workstation_lifecycle(base, vendor, name):
+    if base.get('role') not in {'Продление', 'Миграция', 'Перекрестное обновление'}:
+        return False
+    if (base.get('group_id') == '3761' and vendor == '«Лаборатория Касперского»'
+            and name.startswith('kaspersky small office security продлен')
+            and re.search(r'\bпк\b', name)):
+        return True
+    if re.search(r'сервер|server|мобильн|mobile|android|ios|почт|mail|хранилищ|storage', name):
+        return False
+    if vendor == 'PRO32':
+        return 'endpoint security' in name
+    return vendor == 'Доктор Веб' and 'центр управлен' in name and bool(re.search(r'\bпк\b', name))
+
+
 def choices(db, base, excluded):
     # Look up the actual base, also when called after a clarification.
     if not {"category_id","vendor","params"} <= {row[1] for row in db.execute("PRAGMA table_info(offers)")}:
@@ -199,11 +213,12 @@ def choices(db, base, excluded):
         endpoint_cards = endpoint_addons(db, base, category, values(raw, 'К-во узлов'), excluded)
         if endpoint_cards is not None:
             return endpoint_cards
-    if (category == '650' and base.get('role') in {'Полная версия', 'Full', 'Базовая', 'Подписка', 'ESD'}
-            and 'Юрлицо' in values(raw, 'Пользователь')
-            and not re.search(r'продлен|поддержк|переход|миграци|cross.grade', normalize(base['name']))):
-        cards = antivirus_addons(db, excluded)
-        if cards:
+    if category == '650' and 'Юрлицо' in values(raw, 'Пользователь'):
+        name = normalize(base['name'])
+        role = base.get('role')
+        new_endpoint = (role in {'Полная версия', 'Full', 'Базовая', 'Подписка', 'ESD'}
+                        and not re.search(r'продлен|поддержк|переход|миграци|cross.grade', name))
+        if (new_endpoint or workstation_lifecycle(base, vendor, name)) and (cards := antivirus_addons(db, excluded)):
             return cards
     backup = re.fullmatch(r'Новософт Handy Backup \(лицензии\), стоимость 1 лицензии (?:для )?версии (Standard|Professional)', base['name'])
     if backup and vendor == 'Новософт' and 'Полная версия' in values(raw, 'Тип лицензии'):

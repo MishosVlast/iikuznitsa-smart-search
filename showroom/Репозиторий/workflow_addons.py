@@ -10,6 +10,7 @@ POSTGRES_BACKUP = 'https://docs.cyberprotect.ru/ru-RU/CyberBackupCloud/26.07/use
 CLOUD_LICENSE = 'https://docs.cyberprotect.ru/ru-RU/CyberBackupCloud/25.11/integration/licensing.html'
 ANYDESK_ALIAS = 'https://support.anydesk.com/docs/anydesk-id-and-alias'
 ANYDESK_ACCESS = 'https://support.anydesk.com/docs/unattended-access'
+ANYDESK_CONNECTIONS = 'https://support.anydesk.com/docs/what-are-concurrent-connections'
 RSYSLOG = 'https://www.rsyslog.com/windows-agent/edition-comparison/'
 HELPDESK = 'https://support.helpdeskeddy.com/ru/knowledge_base/art/387/cat/53/'
 TSP = 'https://cryptopro.ru/products/pki/tsp/client'
@@ -264,13 +265,19 @@ def first_level_workflow(db, base, category, excluded):
     name = base['name'].casefold()
     group = base.get('group_id')
     role = base.get('role')
-    if group == '306539' and role == 'Полная версия' and re.search(r'custom namespace\), standard\s*$', name):
-        prerequisite = ('remote', 'Подключить основную лицензию AnyDesk Standard',
-                        'Опция Custom Namespace требует подходящей основной лицензии. Standard пригодится, если его ещё нет.', ANYDESK_ALIAS)
+    if (group == '306539' and role == 'Полная версия'
+            and (name.endswith('custom namespace), standard') or name.endswith('additional concurrent connection), advanced'))):
         support = ('headset', 'Разговаривать во время удалённой помощи',
                    'Гарнитура пригодится, если сотрудник сопровождает сеанс голосом в приложении для звонков. Нужен USB-порт.')
         screen = ('monitor', 'Держать удалённый экран и инструкции рядом',
                   'При разборе заявки откройте удалённый рабочий стол на одном экране, а инструкции на другом. Проверьте свободный HDMI.')
+        if name.endswith('additional concurrent connection), advanced'):
+            network = ('ethernet', 'Подключить рабочее место второго оператора по кабелю',
+                       'Если дополнительный сеанс ведёт сотрудник со своего рабочего места, подключите его к проводной сети. '
+                       'Проверьте длину кабеля и свободный порт RJ45.', ANYDESK_CONNECTIONS)
+            return select_workflow(db, [network, support, screen, UPS], excluded)
+        prerequisite = ('remote', 'Подключить основную лицензию AnyDesk Standard',
+                        'Опция Custom Namespace требует подходящей основной лицензии. Standard пригодится, если его ещё нет.', ANYDESK_ALIAS)
         return select_workflow(db, [prerequisite, NETWORK_LINK, support, screen, UPS], excluded)
     if (category == '1033' and group == '442025' and role == 'Полная версия'
             and re.search(r'лицензия для (?:виртуальной машины|физического сервера|субд на базе postgre sql)\s*$', name)):

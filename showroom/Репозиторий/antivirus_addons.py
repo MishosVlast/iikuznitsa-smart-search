@@ -1,4 +1,4 @@
-"""Complement a new business endpoint-security license with distinct office safeguards."""
+"""Complement business endpoint protection with safeguards for office workstations."""
 import re
 
 from office_addons import catalog_candidates, matches
