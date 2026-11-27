@@ -86,6 +86,8 @@ QUESTIONS={
     "family":"Какой из названных продуктов нужно подобрать?",
     "capacity":"На сколько пользователей, устройств или активов оформляется лицензия?",
     "billing":"Для сравнения нужен платёж за месяц или стоимость годового тарифа?",
+    "previous_price": "Укажите прежний бюджет или диапазон цен числом.",
+    "previous_version": "Укажите номер версии, которую нужно вернуть.",
 }
 ROLE_QUESTION={
     "I01":"Нужна лицензия на Astra Linux или сертификат технической поддержки?",
@@ -118,7 +120,7 @@ DUR=re.compile(rf"\b(?:на\s+)?({NUM})\s+(год\w*|лет|мес\w*)\b|\bна\
 IF_ADDON=re.compile(r"additional concurrent|custom namespace|additional managed|remote workers")
 IF_SUBSCRIPTION=re.compile(r"подписк\w*|subscription")
 PRICE_CURRENCY = r"(?:тысяч\w*|тыс\.?)(?:\s*(?:руб\w*|₽))?|руб\w*|₽|[кk](?!\w)"
-LIMIT=re.compile(r"(?P<op>строго дешевле|дешевле|меньше|ниже|строго дороже|дороже|не выше|не дороже|не должн\w* превышать|не более|не больше|не менее|не ниже|в пределах|уложи\w*\s+(?:только\s+)?в|(?:бюджет|лимит)(?: (?:теперь|сейчас))?(?: до)?|(?:готовы?|готова|готов) (?:выделить|потратить)|можем (?:выделить|потратить)|максимум|потолок|порог|нижний предел(?: цены)?|(?:верхний )?предел(?: цены)?(?: одной позиции)?|не могу заплатить больше|выше|больше|до|от)(?:\s*[:—–-]\s*|\s+)(?P<n>[0-9][0-9 ]*(?:[.,]\d{1,2})?|"+NUM+r")\s*(?P<currency>"+PRICE_CURRENCY+r")")
+LIMIT=re.compile(r"(?P<op>строго дешевле|дешевле|меньше|ниже|строго дороже|дороже|не выше|не дороже|не должн\w* превышать|не более|не больше|не менее|не ниже|в пределах|уложи\w*\s+(?:только\s+)?в|(?:бюджет|лимит)(?: (?:теперь|сейчас))?(?: до)?|к (?:бюджету|лимиту)(?: в| до)?|(?:готовы?|готова|готов) (?:выделить|потратить)|можем (?:выделить|потратить)|максимум|потолок|порог|нижний предел(?: цены)?|(?:верхний )?предел(?: цены)?(?: одной позиции)?|не могу заплатить больше|выше|больше|до|от)(?:\s*[:—–-]\s*|\s+)(?P<n>[0-9][0-9 ]*(?:[.,]\d{1,2})?|"+NUM+r")\s*(?P<currency>"+PRICE_CURRENCY+r")")
 LIMIT_OP={"нижний предел":"ge","нижний предел цены":"ge","строго дешевле":"lt","дешевле":"lt","меньше":"lt","ниже":"lt","строго дороже":"gt","дороже":"gt",
           "не ниже":"ge","не менее":"ge","от":"ge","выше":"gt","больше":"gt"}
 POST_LIMIT=re.compile(r"(?P<n>[0-9][0-9 ]*(?:[.,]\d{1,2})?|"+NUM+r")\s*(?P<currency>"+PRICE_CURRENCY+r")\s*(?:(?:это\s+)?(?:максимум|потолок|предел)|не больше)\b")
@@ -414,9 +416,59 @@ def price_limit(text):
     return (op,str(amount))
 
 
-def attributes(code,parts,start,role):
+RESTORE_CONDITION = re.compile(
+    r"(?:давай(?:те)?\s+)?(?:верни(?:те)?|вернем|вернемся\s+к|возвращаем)"
+    r"\s+(?:прежн|предыдущ)\w*\s+(?P<axis>бюджет\w*|лимит\w*|цен\w*|верси\w*)"
+)
+VERSION_FIELDS = {
+    "I01": ("version",),
+    "I02": ("year",),
+    "I04": ("version", "release"),
+    "I07": ("scanner_version", "upgrade_path"),
+}
+
+
+def restore_axis(parts):
+    _, current = marker_chunks(parts)
+    match = RESTORE_CONDITION.fullmatch(". ".join(current).strip(" .,:"))
+    if not match:
+        return None
+    return "previous_version" if match["axis"].startswith("верси") else "previous_price"
+
+
+def condition_snapshot(values, keys):
+    return {key: values[key] for key in keys if key in values}
+
+
+def same_condition(first, second, axis):
+    if axis == "previous_price":
+        first = {key: (op, Decimal(amount)) for key, (op, amount) in first.items()}
+        second = {key: (op, Decimal(amount)) for key, (op, amount) in second.items()}
+    return first == second
+
+
+def restore_condition(values, axis, history, fields):
+    keys = fields[axis]
+    active = condition_snapshot(values, keys)
+    for state in reversed(history):
+        previous = condition_snapshot(state, keys)
+        if previous and not same_condition(previous, active, axis):
+            for key in keys:
+                values.pop(key, None)
+            values.update(previous)
+            return
+    values["missing_previous"] = axis
+
+def attributes(code,parts,start,role,*,spans=()):
     # A correction on one axis keeps requirements from earlier clauses on other axes.
     values={}
+    checkpoints = {end - 1: restore_axis(parts[begin:end]) if begin else None
+                   for begin, end in spans if end > begin}
+    if not any(checkpoints.values()):
+        checkpoints = {}
+    history = []
+    fields = {"previous_price": ("price_limit", "price_floor"),
+              "previous_version": VERSION_FIELDS.get(code, ())}
     for i,p in enumerate(parts):
         if not p:continue
         versions = []
@@ -521,6 +573,11 @@ def attributes(code,parts,start,role):
             values["other_edition"]=True
         if matches(UNCONFIRMED_RIGHT,p):
             values["unconfirmed_right"]=True
+        if i in checkpoints:
+            values.pop("missing_previous", None)
+            if axis := checkpoints[i]:
+                restore_condition(values, axis, history, fields)
+            history.append(values.copy())
     if code=="I07" and not values.get("upgrade_path") and re.search(r"пят\w*.*седьм", " ".join(parts)):
         values["upgrade_path"]=(5,7)
     return values
@@ -634,13 +691,15 @@ def analyze(query,reply=None,*,replies=()):
             strong = roles(parts, family, 0, True)
             role = resolve_role(strong)
             literal = resolve_role(roles(parts, family, 0, False))
-    attrs=attributes(family,parts,end,role)
+    attrs=attributes(family,parts,end,role,spans=spans if replies else ())
     variant=variant_for(family,parts,end) or variant_for(family,parts,0)
     if family=="I06" and variant=="cloud" and not role and attrs.get("quantity",(None,))[0]=="gb":
         literal=role="subscription"
     unresolved = any(OPEN_ROLE.search(part) for part in role_parts)
     supply_choice = role_choice(role_parts)
-    if family=="I05" and role=="addon" and not variant:
+    if missing := attrs.pop("missing_previous", None):
+        ask = missing
+    elif family=="I05" and role=="addon" and not variant:
         ask="variant"
     elif family=="I08" and (attrs.get("price_limit") or attrs.get("price_order")) and not variant and "quantity" not in attrs and not attrs.get("unconfirmed_total") and not attrs.get("billing_basis"):
         ask="billing"
@@ -1219,7 +1278,8 @@ def evaluate(db,query,*,reply=None,replies=(),model=None,initial=None,need_propo
                 prior["question"]=raw["consultation_note"]
         return dict(prior=prior,rules=prior,hybrid=prior,local=prior,trace={})
     if reading.ask:
-        impossible=reading.family=="I09" and bool(reading.attrs) and not choose(db,reading,(),APPROVED_DEFAULTS[reading.family])
+        impossible = (reading.family == "I09" and reading.ask == "role" and bool(reading.attrs)
+                      and not choose(db, reading, (), APPROVED_DEFAULTS[reading.family]))
         decision=result("empty" if impossible else "ask",reading,axis=None if impossible else reading.ask)
         if set(reading.attrs.get("comparison",()))=={"I02","I10"}:
             decision["question"]="Нужна разовая лицензия на один ПК или подписка для нескольких пользователей?"
