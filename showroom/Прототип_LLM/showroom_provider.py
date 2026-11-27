@@ -44,7 +44,7 @@ class ShowroomProvider:
         except (OSError, ValueError, sqlite3.Error) as exc:
             logging.warning("Showroom model transport failed (%s)", type(exc).__name__)
             return None, "error"
-        verified = parse(payload, phrases)
+        verified = parse(payload, phrases) if isinstance(payload, dict) else None
         if verified is None:
             return None, origin if origin in {"budget","size"} else "invalid"
         return verified, "live" if origin == "api" else "cached"

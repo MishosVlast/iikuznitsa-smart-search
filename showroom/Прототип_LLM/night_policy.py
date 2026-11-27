@@ -141,6 +141,101 @@ BUYING_PREFIX = re.compile(
 )
 
 
+# Only repair an entire known product name. Keep unrelated words and every filter.
+PRODUCT_NAMES = (
+    "astra linux", "астра линукс", "microsoft office", "kaspersky small office security",
+    "крипто про csp", "крипто про цсп", "anydesk", "кибер бэкап", "сканер вс",
+    "мтс линк", "max patrol", "макс патрол", "microsoft 365",
+    "microsoft office для дома и бизнеса", "office для дома и бизнеса",
+)
+_NAME_TOKENS = sorted((name.split() for name in PRODUCT_NAMES), key=len, reverse=True)
+_NAME_WORD = re.compile(r"[^\W_]+", re.UNICODE)
+_VISUAL = str.maketrans("асеорхуктм", "aceopxyktm")
+_PHONETIC = str.maketrans("арст", "arst")
+
+
+def name_token_matches(word, expected, anchored):
+    if word == expected:
+        return True
+    if not word.isalpha() or len(expected) < 3 or abs(len(word) - len(expected)) > 1:
+        return False
+    mixed = re.search(r"[а-я]", word) and re.search(r"[a-z]", word)
+    forms = (word, word.translate(_VISUAL), word.translate(_PHONETIC)) if mixed else (word,)
+    for form in forms:
+        target = expected.translate(_VISUAL) if mixed and form == word.translate(_VISUAL) else expected
+        if form == target:
+            return True
+        if len(form) == len(target):
+            mismatch = [i for i, (a,b) in enumerate(zip(form,target)) if a != b]
+            if len(mismatch) == 1 and len(target) >= 5:
+                return True
+            if len(mismatch) == 2:
+                i,j = mismatch
+                if j == i+1 and form[i] == target[j] and form[j] == target[i]:
+                    return True
+        elif len(target) >= 4 or (anchored and len(target) == 3):
+            short,long = sorted((form,target),key=len)
+            if any(long[:i]+long[i+1:] == short for i in range(len(long))):
+                return True
+    return False
+
+
+@lru_cache(maxsize=256)
+def buyer_query(query):
+    # Fold full-width keyboard input while retaining SKU markers such as №.
+    text = re.sub("[！-～]", lambda m: chr(ord(m[0]) - 0xFEE0), query)
+    if text.strip().casefold() == "vnc":
+        return text
+    tokens = list(_NAME_WORD.finditer(text))
+    edits = []
+    pos = 0
+    while pos < len(tokens):
+        matched = []
+        for name in _NAME_TOKENS:
+            span = tokens[pos:pos+len(name)]
+            if len(span) != len(name):
+                continue
+            if any(not re.fullmatch(r"[\s_‐‑–—-]+", text[a.end():b.start()]) for a,b in zip(span,span[1:])):
+                continue
+            words = [token[0].casefold() for token in span]
+            anchored = any(w == n and len(n) >= 5 for w,n in zip(words,name))
+            if all(name_token_matches(w,n,anchored) for w,n in zip(words,name)):
+                matched.append(name)
+        if matched:
+            best = [name for name in matched if len(name) == len(matched[0])]
+            if len(best) == 1:
+                name = best[0]
+                a,b = tokens[pos].start(),tokens[pos+len(name)-1].end()
+                if text[a:b].casefold() != " ".join(name):
+                    edits.append((a,b," ".join(name)))
+                pos += len(name)
+                continue
+        pos += 1
+    for a,b,name in reversed(edits):
+        text = text[:a]+name+text[b:]
+    return text
+
+
+def unrelated_short_name(query):
+    text = norm(query)
+    # VNC is a remote-access protocol. Keyboard layout alone cannot identify MTS.
+    if text.strip() == "vnc":
+        return True
+    if re.search(r"\b(?:мтс|mts)\b", text) and not re.search(r"(?:мтс|mts)[ -]+(?:линк|link|webinar)",text):
+        if re.search(r"сим[ -]?карт|sim[ -]?карт|\besim\b|смартфон|для телефона|сотов\w* связ", text):
+            return True
+    measurement = re.search(r"(?<![\w.])365\s*(?:руб\w*|₽|минут\w*|литр\w*)", text)
+    if not measurement:
+        return False
+    # A price alongside a real product remains a price condition.
+    rest = text[:measurement.start()] + text[measurement.end():]
+    if any(pattern.search(rest) for pattern in ALIASES.values()):
+        return False
+    if re.search(r"\b(?:sku|артикул)\b|[#№]\s*\d|(?:до|от|дешевле|дороже|бюджет)\s*$", text[:measurement.start()]):
+        return False
+    return not re.search(r"(?:microsoft|майкрософт|office|офис)[ -]*365\b", text)
+
+
 def plain_family_query(query):
     """Canonical family for non-restrictive wording around an explicit offer name."""
     text = " ".join(norm(query).split())
@@ -273,6 +368,27 @@ def variant_for(code,parts,start):
                         if not NEGATIVE_LATER.match(p[m.end():]) and not re.search(r"без (?:переход\w*|смены)\s+на\s+$",p[:m.start()]))
     return max(selected)[2] if selected else None
 
+PRICE_RANGE = re.compile(
+    r"\bот\s+(?P<low>\d+(?: \d{3})*(?:[.,]\d{1,2})?)\s+до\s+"
+    r"(?P<high>\d+(?: \d{3})*(?:[.,]\d{1,2})?)\s*(?P<unit>тыс\.?\s*(?:руб\w*|₽)?|руб\w*|₽)"
+)
+
+
+def expand_price_range(text):
+    return PRICE_RANGE.sub(r"от \g<low> \g<unit> до \g<high> \g<unit>", text)
+
+
+def price_limits(text):
+    text = expand_price_range(text)
+    spans = list(LIMIT.finditer(text))
+    if not spans:
+        limit = price_limit(text)
+        return [limit] if limit else []
+    return [price_limit(text[(spans[i-1].end() if i else 0):
+                             (spans[i+1].start() if i+1<len(spans) else len(text))])
+            for i in range(len(spans))]
+
+
 def price_limit(text):
     if match:=LIMIT.search(text):
         op=LIMIT_OP.get(match["op"],"le")
@@ -364,11 +480,21 @@ def attributes(code,parts,start,role):
             values["unconfirmed_total"]=True
         if re.search(r"(?:лимит|бюджет|ограничение).{0,16}(?:отменили|сняли)|без ценового ограничения",p):
             values.pop("price_limit",None)
+            values.pop("price_floor",None)
         joined=p
         if i+1<len(parts) and re.search(r"\b(?:тыс|руб)$",p):
             joined=p+" "+parts[i+1]
-        if limit:=price_limit(joined):
-            values["price_limit"]=limit
+        for limit in price_limits(joined):
+            old = values.get("price_limit")
+            if limit[0] in ("ge", "gt"):
+                if old and old[0] in ("le", "lt"):
+                    values["price_floor"] = limit
+                else:
+                    values["price_limit"] = limit
+            else:
+                if old and old[0] in ("ge", "gt"):
+                    values["price_floor"] = old
+                values["price_limit"] = limit
         if re.search(r"сначала (?:дешев\w*|сам\w+ деш)|сам\w+ дешев|минимальн\w+ цен",p):values["price_order"]="min"
         if re.search(r"сначала (?:дорог\w*|сам\w+ дорог)|сам\w+ дорог|максимальн\w+ цен",p):values["price_order"]="max"
         if code=="I10" and re.search(r"\b(?:business|enterprise|business basic|business standard)\b|\bдля юрлица\b|\bдля бизнеса\b",p):
@@ -509,7 +635,7 @@ def verified(c,reading,supply):
             match=re.search(r"язык интерфейса:\s*([^•]+)",description)
             evidence=match[1] if match else ""
         if language not in evidence:return False
-    if (limit := vals.get("price_limit")) and not price_within(c["price"], limit):
+    if any(not price_within(c["price"], vals[key]) for key in ("price_limit", "price_floor") if key in vals):
         return False
     if family=="I05":
         addon=bool(IF_ADDON.search(title))
@@ -774,11 +900,11 @@ def ink_for_printer(db, query, clauses, reading):
         return ask("Какой цвет чернил нужен?")
 
     printer, = exact
-    limit = attributes(None, parts, 0, None).get("price_limit")
+    limits = attributes(None, parts, 0, None)
     by_color = {}
     for sku in linked[printer]:
         card = fetch(db, sku)
-        if not card or (limit and not price_within(card["price"], limit)):
+        if not card or any(not price_within(card["price"], limits[key]) for key in ("price_limit", "price_floor") if key in limits):
             continue
         colors = {norm(label) for key, label in card["params"] if key == "Цвет"}
         if len(colors) == 1 and (label := next(iter(colors))) in INK_COLORS.values():
@@ -829,9 +955,11 @@ def discovery_choice(axis, query, clauses):
             budget_removed = re.search(
                 r"(?:лимит|бюджет|ограничение).{0,16}(?:отменили|сняли)|без ценового ограничения", details)
             if "price_limit" in previous and "price_limit" not in current and not budget_removed:
-                op, amount = previous["price_limit"]
-                bound = {"le": "до", "lt": "дешевле", "ge": "от", "gt": "дороже"}[op]
-                details += f". {bound} {amount} рублей"
+                for key in ("price_floor", "price_limit"):
+                    if key in previous:
+                        op, amount = previous[key]
+                        bound = {"le": "до", "lt": "дешевле", "ge": "от", "gt": "дороже"}[op]
+                        details += f". {bound} {amount} рублей"
         return product, details, None
     if axis == "remote_need":
         parts = segments(transcript)
@@ -897,7 +1025,11 @@ def discovery_choice(axis, query, clauses):
 
 
 def evaluate(db,query,*,reply=None,model=None,initial=None,need_proposal=None):
-    query = normalize_offer_request(query)
+    query = buyer_query(normalize_offer_request(query))
+    if unrelated_short_name(query) and not reply:
+        decision = result("empty", Reading(None, []))
+        decision["empty_reason"] = "Укажите полное название продукта или опишите, что требуется подобрать."
+        return dict(prior=decision, rules=decision, hybrid=decision, local=decision, trace={})
     original_query=query
     latest = segments(reply) if reply else []
     if latest and matches(CANCEL_PURCHASE, latest[-1]):

@@ -19,9 +19,9 @@ from search_b import EXPLICIT_ID
 from search_c import search
 from night_demo import advisor_addons, customer, option_card
 from night_inventory import target_specs
-from night_policy import analyze, literal_needs, needs_for, norm, plain_family_query, price_limit
+from night_policy import buyer_query, unrelated_short_name, analyze, literal_needs, needs_for, norm, plain_family_query, price_limit
 from showroom_provider import ShowroomProvider
-from advisor_dialog import DIALOG_SCHEMA, read_dialog, start_dialog
+from advisor_dialog import DIALOG_SCHEMA, DialogLimit, read_dialog, start_dialog
 
 EXAMPLES = {
     "access": ("Удалённый доступ", "Ищем программу для доступа к рабочим компьютерам"),
@@ -59,7 +59,7 @@ def advisor_page(params, catalog_uri, message="", *, provider=None, trace=None,
                     answer += '<p>К выбранному товару пока нет проверенных дополнений.</p>'
             else:
                 answer = customer(catalog, params, embedded=True, provider=provider, trace=trace,
-                                  save_selection=save_selection, save_dialog=save_dialog)
+                                  save_selection=save_selection, save_dialog=save_dialog, target_for=result_target)
     question = (f'<form method="post" action="/assist" class="advisor-search"><label for="task">Что нужно подобрать?</label>'
                 f'<textarea id="task" name="q" required maxlength="1000" rows="2" '
                 f'placeholder="Например, нужен удалённый доступ для сотрудников">{escape(query)}</textarea>'
@@ -121,6 +121,7 @@ def result_target(db, cards):
 
 
 def showroom_search(db, query):
+    query = buyer_query(query)
     family_query = plain_family_query(query)
     return search(db, family_query or query, recommendation_query=query)
 
@@ -147,7 +148,10 @@ class LocalHandler(StorefrontHandler):
     def submit_query(self, query, request_id):
         if EXPLICIT_ID.search(query) and price_limit(norm(query)):
             return self.advisor({"q": query})
-        reading = analyze(query)
+        corrected = buyer_query(query)
+        if unrelated_short_name(corrected):
+            return self.advisor({"q": query})
+        reading = analyze(corrected)
         if not reading.explicit_original:
             if reading.family:
                 needs_advice = bool(reading.role or reading.ask or reading.variant or reading.attrs.get("platform")
@@ -168,10 +172,10 @@ class LocalHandler(StorefrontHandler):
                 raise sqlite3.IntegrityError("Selection ID already exists")
         return request_id
 
-    def advisor(self, params, *, stored=None):
+    def advisor(self, params, *, stored=None, message=""):
         trace = {}
         try:
-            body = advisor_page(params, self.server.catalog_uri, provider=self.provider, trace=trace,
+            body = advisor_page(params, self.server.catalog_uri, message, provider=self.provider, trace=trace,
                                 save_selection=self.save_advisor_selection,
                                 save_dialog=partial(start_dialog, self.server.journal), stored=stored)
             status = 200
@@ -253,6 +257,8 @@ class LocalHandler(StorefrontHandler):
                 return self.send_error(400)
             try:
                 context = read_dialog(self.server.journal, params["dialog"], params.get("reply"))
+            except DialogLimit:
+                return self.advisor({}, message="Вы достигли предела уточнений. Начните новый поиск и укажите действующие условия.")
             except sqlite3.Error:
                 return self.send_error(503)
             if context is None:

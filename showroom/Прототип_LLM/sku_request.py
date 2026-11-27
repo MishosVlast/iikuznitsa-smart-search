@@ -7,7 +7,7 @@ ADDON_WORD=re.compile(r"anydesk|any|desk|solo|standard|advanced|ultimate|для|
 
 def qualified_sku(db,query,raw):
     from night_policy import (LIMIT,POST_LIMIT,UNCONFIRMED_RIGHT,analyze,baseline_search,matches,
-                              norm,price_limit,product_rows,result,verified)
+                              norm,expand_price_range,price_limits,product_rows,result,verified)
     from night_addons import fetch
     from search_b import EXPLICIT_ID
     if raw['interpretation']['mode']!='exact_id':return None
@@ -20,12 +20,8 @@ def qualified_sku(db,query,raw):
     rest=norm((query[:mark.start()]+' '+query[mark.end():]).strip()).strip(' .,;:!?')
     if not rest:return None
     reading=analyze(rest)
-    spans=list(LIMIT.finditer(rest)) or list(POST_LIMIT.finditer(rest))
-    limits=[]
-    for i,span in enumerate(spans):
-        a=spans[i-1].end() if i else 0
-        b=spans[i+1].start() if i+1<len(spans) else len(rest)
-        if limit:=price_limit(rest[a:b]):limits.append(limit)
+    rest = expand_price_range(rest)
+    limits = price_limits(rest)
     ceilings=[(op,amount) for op,amount in limits if op in ('le','lt')]
     if limits:reading.attrs['price_limit']=min(ceilings,key=lambda x:Decimal(x[1])) if ceilings else limits[0]
     card=fetch(db,sku)

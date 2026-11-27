@@ -125,7 +125,7 @@ INK_BUTTONS = {
 }
 
 
-def customer(db,params,*,embedded=False,provider=None,trace=None,save_selection=None,save_dialog=None):
+def customer(db,params,*,embedded=False,provider=None,trace=None,save_selection=None,save_dialog=None,target_for=None):
     q=params.get("q","")
     turns = params.get("turns", [params[k] for k in ("first", "second", "reply") if params.get(k)])
     cursor = params.get("dialog")
@@ -233,6 +233,9 @@ def customer(db,params,*,embedded=False,provider=None,trace=None,save_selection=
         reason=REASON.get(answer["role"]) if sides["trace"].get("roles") or reply else None
         rationale=f"<p>{E(reason)}</p>" if reason else ""
         summary=f'<section data-decision="pick"{proof_flag}><h2>Подходящие предложения</h2>{rationale}{note}<div class="grid">{cards}</div></section>'
+        if target_for and (target := target_for(db, items + secondary)):
+            url, label = target
+            summary += f'<a class="target-link" href="{E(url)}">{E(label)} ↗</a>'
         if save_dialog and (colors := answer.get("ink_colors")):
             controls = []
             for color, (label, change) in INK_BUTTONS.items():
