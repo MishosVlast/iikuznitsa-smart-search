@@ -117,6 +117,14 @@ def describe(answer):
         return "SKU " + ", ".join(answer["items"])
     return answer["question"] or "Подходящее предложение не подтверждено."
 
+INK_BUTTONS = {
+    "черный": ("Чёрные", "Теперь нужны чёрные чернила."),
+    "голубой": ("Голубые", "Теперь нужны голубые чернила."),
+    "пурпурный": ("Пурпурные", "Теперь нужны пурпурные чернила."),
+    "желтый": ("Жёлтые", "Теперь нужны жёлтые чернила."),
+}
+
+
 def customer(db,params,*,embedded=False,provider=None,trace=None,save_selection=None,save_dialog=None):
     q=params.get("q","")
     turns = params.get("turns", [params[k] for k in ("first", "second", "reply") if params.get(k)])
@@ -225,6 +233,17 @@ def customer(db,params,*,embedded=False,provider=None,trace=None,save_selection=
         reason=REASON.get(answer["role"]) if sides["trace"].get("roles") or reply else None
         rationale=f"<p>{E(reason)}</p>" if reason else ""
         summary=f'<section data-decision="pick"{proof_flag}><h2>Подходящие предложения</h2>{rationale}{note}<div class="grid">{cards}</div></section>'
+        if save_dialog and (colors := answer.get("ink_colors")):
+            controls = []
+            for color, (label, change) in INK_BUTTONS.items():
+                if color not in colors:
+                    continue
+                controls.append(navigate(label, **dialog_fields(), reply=change))
+            printer = E(answer["ink_printer"])
+            proof = answer.get("ink_source")
+            source = f'<p><a href="{E(proof)}">Спецификация производителя</a></p>' if proof else ""
+            summary += (f'<section class="ink-colors"><h2>Другие цвета для {printer}</h2>'
+                        + "".join(controls) + source + "</section>")
         if secondary:
             summary += (f'<section data-secondary-offer="{separate_id}"><h2>{E(heading)}</h2>'
                         + offer(secondary[0], True) + '</section>')

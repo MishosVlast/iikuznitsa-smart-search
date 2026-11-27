@@ -733,34 +733,64 @@ DEVICE_CODE = re.compile(r"\b[a-z]+-?\d{3,}[a-z0-9-]*\b")
 
 
 def ink_for_printer(db, query, clauses, reading):
+    from catalog_addons import G3410_INK_SOURCE
+    from catalog_terms import one_edit
     from night_addons import fetch
+
+    def ask(question):
+        decision = result("ask", reading, axis="ink_need")
+        decision["question"] = question
+        return decision
 
     parts = segments(query) + clauses
     color = next((INK_COLORS[colors[-1][1]] for part in reversed(parts)
                   if (colors := matches(INK_COLOR, part))), None)
     model = next((codes[-1][0] for part in reversed(parts)
                   if (codes := matches(DEVICE_CODE, part))), None)
-    if not model or not color:
-        decision = result("ask", reading, axis="ink_need")
-        decision["question"] = "Укажите модель принтера и цвет чернил."
-        return decision
+    if not model:
+        return ask("Укажите модель принтера." if color else "Укажите модель принтера и цвет чернил.")
 
-    candidates = []
-    limit = attributes(None, parts, 0, None).get("price_limit")
+    linked = {}
     if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='printer_supplies'").fetchone():
         for printer, sku in db.execute("""
             SELECT p.name, l.supply FROM printer_supplies AS l
             JOIN offers AS p ON p.id=l.printer JOIN offers AS s ON s.id=l.supply
             WHERE l.role='ink' AND s.available=1
-            ORDER BY l.supply
+            ORDER BY p.name, l.supply
         """):
-            if model not in DEVICE_CODE.findall(norm(printer)):
-                continue
-            card = fetch(db, sku)
-            if card and any(key == "Цвет" and norm(label) == color for key, label in card["params"]):
-                if not limit or price_within(card["price"], limit):
-                    candidates.append(card)
-    return result("pick" if candidates else "empty", reading, candidates[:4])
+            linked.setdefault(printer, []).append(sku)
+    exact = [printer for printer in linked if model in DEVICE_CODE.findall(norm(printer))]
+    if len(exact) > 1:
+        return ask("Уточните производителя и полное название модели принтера.")
+    if not exact:
+        similar = [printer for printer in linked
+                   if any(one_edit(model, code) for code in DEVICE_CODE.findall(norm(printer)))]
+        if similar:
+            names = ", ".join(similar[:4])
+            return ask(f"Проверьте модель на корпусе принтера. В каталоге есть {names}. Какая модель указана у вас?")
+        return dict(result("empty", reading, axis="ink_need"),
+                    empty_reason="В каталоге пока не подтверждены совместимые чернила для этой модели принтера.")
+    if not color:
+        return ask("Какой цвет чернил нужен?")
+
+    printer, = exact
+    limit = attributes(None, parts, 0, None).get("price_limit")
+    by_color = {}
+    for sku in linked[printer]:
+        card = fetch(db, sku)
+        if not card or (limit and not price_within(card["price"], limit)):
+            continue
+        colors = {norm(label) for key, label in card["params"] if key == "Цвет"}
+        if len(colors) == 1 and (label := next(iter(colors))) in INK_COLORS.values():
+            by_color.setdefault(label, []).append(card)
+    candidates = by_color.pop(color, [])
+    answer = result("pick" if candidates else "empty", reading, candidates[:4])
+    if candidates:
+        answer["ink_colors"] = {name: cards[0]["id"] for name, cards in by_color.items()}
+        answer["ink_printer"] = printer
+        if norm(printer) == "canon pixma g3410":
+            answer["ink_source"] = G3410_INK_SOURCE
+    return answer
 
 
 def literal_needs(text):
@@ -949,11 +979,7 @@ def evaluate(db,query,*,reply=None,model=None,initial=None,need_proposal=None):
         if found:
             axis, _, families, question = found[0]
             if axis == "ink_need":
-                decision = (ink_for_printer(db, explain, details, reading) if reply
-                            else result("ask", reading, axis=axis))
-                if not reply:
-                    decision["question"] = question
-                return discovery_result(decision)
+                return discovery_result(ink_for_printer(db, explain, details, reading))
             named = analyze(reply or "")
             if named.family in families:
                 scoped = evaluate(db, (explain + ". " if explain else "") + reply)
