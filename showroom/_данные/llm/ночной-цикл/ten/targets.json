@@ -1,0 +1,94 @@
+{
+  "targets": [
+    {
+      "id": "I01",
+      "query": "Astra Linux 9.91",
+      "expected_url": "https://store.softline.ru/iikuznitsa-fixture/",
+      "scope_filter": "group_id=?",
+      "scope_params": [
+        "121231"
+      ]
+    },
+    {
+      "id": "I02",
+      "query": "учебный запрос 02",
+      "expected_url": "https://store.softline.ru/iikuznitsa-fixture/",
+      "scope_filter": "group_id=?",
+      "scope_params": [
+        "fixture-02"
+      ]
+    },
+    {
+      "id": "I03",
+      "query": "учебный запрос 03",
+      "expected_url": "https://store.softline.ru/iikuznitsa-fixture/",
+      "scope_filter": "group_id=?",
+      "scope_params": [
+        "fixture-03"
+      ]
+    },
+    {
+      "id": "I04",
+      "query": "учебный запрос 04",
+      "expected_url": "https://store.softline.ru/iikuznitsa-fixture/",
+      "scope_filter": "group_id=?",
+      "scope_params": [
+        "fixture-04"
+      ]
+    },
+    {
+      "id": "I05",
+      "query": "учебный запрос 05",
+      "expected_url": "https://store.softline.ru/iikuznitsa-fixture/",
+      "scope_filter": "group_id=?",
+      "scope_params": [
+        "fixture-05"
+      ]
+    },
+    {
+      "id": "I06",
+      "query": "учебный запрос 06",
+      "expected_url": "https://store.softline.ru/iikuznitsa-fixture/",
+      "scope_filter": "group_id=?",
+      "scope_params": [
+        "fixture-06"
+      ]
+    },
+    {
+      "id": "I07",
+      "query": "учебный запрос 07",
+      "expected_url": "https://store.softline.ru/iikuznitsa-fixture/",
+      "scope_filter": "group_id=?",
+      "scope_params": [
+        "fixture-07"
+      ]
+    },
+    {
+      "id": "I08",
+      "query": "учебный запрос 08",
+      "expected_url": "https://store.softline.ru/iikuznitsa-fixture/",
+      "scope_filter": "group_id=?",
+      "scope_params": [
+        "fixture-08"
+      ]
+    },
+    {
+      "id": "I09",
+      "query": "учебный запрос 09",
+      "expected_url": "https://store.softline.ru/iikuznitsa-fixture/",
+      "scope_filter": "group_id=?",
+      "scope_params": [
+        "fixture-09"
+      ]
+    },
+    {
+      "id": "I10",
+      "query": "учебный запрос 10",
+      "expected_url": "https://store.softline.ru/iikuznitsa-fixture/",
+      "scope_filter": "group_id=?",
+      "scope_params": [
+        "fixture-10"
+      ]
+    }
+  ]
+}
