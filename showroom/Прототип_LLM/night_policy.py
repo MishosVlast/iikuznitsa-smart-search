@@ -349,6 +349,13 @@ def attributes(code,parts,start,role):
         if code=="I05" and role=="addon" and i>=start:
             for tag,pattern in (("concurrent",r"подключ\w*|concurrent|одновременн\w*\s+(?:сесси\w*|сеанс\w*|соединен\w*)"),("managed",r"управляем\w*\s+устройств|managed devices"),("namespace",r"namespace"),("workers",r"remote workers|удаленных\s+работников")):
                 if re.search(pattern,p):values["extension"]=tag
+        if code == "I08":
+            if re.search(r"(?:снимаем|отменяем) ограничение по числу участников|число участников больше не ограничение", p):
+                values.pop("quantity", None)
+            if re.search(r"(?:цена|платеж) за месяц при покупке на год|тариф с месячной ценой при покупке на год", p):
+                values["billing_basis"] = "monthly_rate"
+            elif re.search(r"(?:отдельн\w+ )?годов\w+ лицензи\w*|лицензи\w+ с годовой ценой", p):
+                values["billing_basis"] = "annual"
         if code=="I08" and re.search(r"помесячн\w*.{0,30}без|без.{0,35}(?:год|покупк\w* на год)|месяц.{0,24}без год",p):
             values["without_annual"]=True
         if code=="I08" and re.search(r"годов\w+ обязательств\w+.{0,12}исключ|исключ\w*.{0,15}годов\w+ обязательств|только на (?:один |1 )?месяц",p):
@@ -437,7 +444,7 @@ def analyze(query,reply=None):
     supply_choice=any(match[1]!=match[2] for p in parts[end:] for match in SUPPLY_CHOICE.finditer(p))
     if family=="I05" and role=="addon" and not variant:
         ask="variant"
-    elif family=="I08" and (attrs.get("price_limit") or attrs.get("price_order")) and not variant and "quantity" not in attrs and not attrs.get("unconfirmed_total"):
+    elif family=="I08" and (attrs.get("price_limit") or attrs.get("price_order")) and not variant and "quantity" not in attrs and not attrs.get("unconfirmed_total") and not attrs.get("billing_basis"):
         ask="billing"
     elif supply_choice or (unresolved and not reply_role):
         ask="role"
@@ -475,6 +482,14 @@ def row_attrs(c,unit):
         return {int(v) for v in hits}
     return {number(m[1]) for m in QTY_PATTERNS[unit].finditer(name(c))}
 
+def price_within(price, limit):
+    actual = Decimal(str(price))
+    op, amount = limit
+    bound = Decimal(amount)
+    return {"lt": actual < bound, "le": actual <= bound,
+            "ge": actual >= bound, "gt": actual > bound}[op]
+
+
 def verified(c,reading,supply):
     family=reading.family
     title=name(c);vals=reading.attrs
@@ -494,9 +509,8 @@ def verified(c,reading,supply):
             match=re.search(r"язык интерфейса:\s*([^•]+)",description)
             evidence=match[1] if match else ""
         if language not in evidence:return False
-    if limit:=vals.get("price_limit"):
-        cost=Decimal(str(c["price"]));op,bound=limit;maximum=Decimal(bound)
-        if not {"lt":cost<maximum,"le":cost<=maximum,"ge":cost>=maximum,"gt":cost>maximum}[op]:return False
+    if (limit := vals.get("price_limit")) and not price_within(c["price"], limit):
+        return False
     if family=="I05":
         addon=bool(IF_ADDON.search(title))
         if (supply in ("addon","offer"))!=addon:return False
@@ -505,6 +519,12 @@ def verified(c,reading,supply):
             if prefix not in title:return False
     elif family=="I08":
         if vals.get("without_annual"):return False
+        if basis := vals.get("billing_basis"):
+            monthly_rate = bool(re.search(r"в месяц при покупке на год|цена за месяц", title))
+            if (basis == "monthly_rate") != monthly_rate:
+                return False
+            if basis == "annual" and 12 not in {duration(value) for value in c["params"].get("Срок действия", [])}:
+                return False
         if supply in ("renew","support","renew_support","upgrade","addon","cross","media"):return False
     elif family=="I10":
         if supply!="subscription" or vals.get("perpetual"):return False
@@ -557,7 +577,9 @@ def verified(c,reading,supply):
             if ("к продлению" in title)!=renew_requested:return False
     if (want:=vals.get("delivery")) and not (want=="electronic" and "электронная" in c["params"].get("Тип поставки",()) or want=="box" and "физическая" in c["params"].get("Тип поставки",())):
         return False
-    if vals.get("perpetual") and "бессрочн" not in title:return False
+    if vals.get("perpetual") and not any("бессрочн" in evidence for evidence in
+                                         (title, *(norm(v) for v in c["params"].get("Срок действия", [])))):
+        return False
     if (q:=vals.get("quantity")):
         if family=="I10" and q[0]=="user":
             if not any(v>=q[1] for v in row_attrs(c,"user")):return False
@@ -675,15 +697,70 @@ NEEDS = (
      {"I03","I09"}, "Это первая покупка защиты или вы продлеваете действующую лицензию?"),
     ("backup_need", r"резервн\w+ копи|восстанов\w* файл",
      {"I06"}, "Что требуется защищать — рабочий компьютер, сервер или виртуальную машину?"),
+    ("webinar_need", r"\bвебинар\w*",
+     {"I08"}, "Подойдёт цена за месяц при покупке на год или нужна отдельная годовая лицензия?"),
+    ("signature_need", r"электронн\w+ подпис\w*|\bэцп\b",
+     {"I04"}, "Где нужна лицензия для электронной подписи — на рабочем месте или на сервере?"),
+    ("scanner_need", r"(?:поиск|проверк|сканир|выявл|найти|обнаруж)\w*.{0,30}уязвим",
+     {"I07"}, "Нужна новая основная лицензия или продление? Укажите количество активов и срок."),
+    ("os_need", r"операционн\w+ систем\w*|\bотечественн\w+ ос\b",
+     {"I01"}, "Для какой архитектуры нужна операционная система — Эльбрус, x86-64 или другой?"),
+    ("ink_need", r"чернил\w*.{0,45}принтер|принтер\w*.{0,45}чернил|\bчернил\w*",
+     set(), "Укажите модель принтера и цвет чернил."),
 )
 NEED_LABELS = {
     "remote_need": "удалённый доступ", "office_need": "работу с документами",
     "security_need": "защиту от вирусов", "backup_need": "резервные копии",
+    "webinar_need": "площадку для вебинаров", "signature_need": "электронную подпись",
+    "scanner_need": "проверку уязвимостей", "os_need": "операционную систему",
+    "ink_need": "чернила для принтера",
 }
 OFFICE_ONCE = re.compile(r"бессрочн\w*|разов\w*")
 OFFICE_FAMILY = re.compile(r"семейн\w* (?:подписк\w*|лицензи\w*)")
 CLOUD_ALLOWED = re.compile(r"разрешен\w* облак|облак\w*.{0,22}(?:разрешено|допускается|можно)|облачн\w+ подписк")
 CLOUD_DENIED = re.compile(r"без облак|облак\w*.{0,30}(?:запрещ|нельзя|не разреш)|копи\w* только у нас|на сво[её]м оборудовани")
+
+
+TASK_PRODUCTS = {
+    "webinar_need": "МТС Линк",
+    "signature_need": "КриптоПро CSP 5.0",
+    "scanner_need": "СКАНЕР-ВС 7",
+    "os_need": "Astra Linux Special Edition",
+}
+INK_COLORS = {"черн": "черный", "голуб": "голубой", "пурпур": "пурпурный", "желт": "желтый"}
+INK_COLOR = re.compile(r"\b(черн(?=[аоуы])|голуб|пурпур|желт)\w*\b")
+DEVICE_CODE = re.compile(r"\b[a-z]+-?\d{3,}[a-z0-9-]*\b")
+
+
+def ink_for_printer(db, query, clauses, reading):
+    from night_addons import fetch
+
+    parts = segments(query) + clauses
+    color = next((INK_COLORS[colors[-1][1]] for part in reversed(parts)
+                  if (colors := matches(INK_COLOR, part))), None)
+    model = next((codes[-1][0] for part in reversed(parts)
+                  if (codes := matches(DEVICE_CODE, part))), None)
+    if not model or not color:
+        decision = result("ask", reading, axis="ink_need")
+        decision["question"] = "Укажите модель принтера и цвет чернил."
+        return decision
+
+    candidates = []
+    limit = attributes(None, parts, 0, None).get("price_limit")
+    if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='printer_supplies'").fetchone():
+        for printer, sku in db.execute("""
+            SELECT p.name, l.supply FROM printer_supplies AS l
+            JOIN offers AS p ON p.id=l.printer JOIN offers AS s ON s.id=l.supply
+            WHERE l.role='ink' AND s.available=1
+            ORDER BY l.supply
+        """):
+            if model not in DEVICE_CODE.findall(norm(printer)):
+                continue
+            card = fetch(db, sku)
+            if card and any(key == "Цвет" and norm(label) == color for key, label in card["params"]):
+                if not limit or price_within(card["price"], limit):
+                    candidates.append(card)
+    return result("pick" if candidates else "empty", reading, candidates[:4])
 
 
 def literal_needs(text):
@@ -758,6 +835,20 @@ def discovery_choice(axis, query, clauses):
                 return "Kaspersky Small Office Security. Новая лицензия", transcript, None
             return None, transcript, "Сколько компьютеров нужно защитить и на какой срок?"
         return None, transcript, None
+    if axis in TASK_PRODUCTS:
+        product = TASK_PRODUCTS[axis]
+        reading = analyze(product + ". " + transcript)
+        if axis == "webinar_need":
+            ready = bool(reading.attrs.get("billing_basis") or reading.variant)
+        elif axis == "signature_need":
+            ready = bool(reading.attrs.get("deployment"))
+            if not reading.role and not reading.ask:
+                product += ". Новая лицензия"
+        elif axis == "scanner_need":
+            ready = bool(reading.role and reading.attrs.get("quantity") and reading.attrs.get("duration"))
+        else:
+            ready = bool(reading.attrs.get("platform"))
+        return product if ready else None, transcript, None
     location = None
     for part in segments(transcript):
         if CLOUD_DENIED.search(part):
@@ -857,6 +948,12 @@ def evaluate(db,query,*,reply=None,model=None,initial=None,need_proposal=None):
             explain = ""
         if found:
             axis, _, families, question = found[0]
+            if axis == "ink_need":
+                decision = (ink_for_printer(db, explain, details, reading) if reply
+                            else result("ask", reading, axis=axis))
+                if not reply:
+                    decision["question"] = question
+                return discovery_result(decision)
             named = analyze(reply or "")
             if named.family in families:
                 scoped = evaluate(db, (explain + ". " if explain else "") + reply)
