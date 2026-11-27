@@ -10,7 +10,7 @@ from urllib.parse import parse_qs,urlencode,urlsplit
 
 from product_labels import apply_catalog_labels, separate_offer
 from night_inventory import OUT,open_catalog,target_specs
-from night_policy import IF_ADDON,STATION_EVIDENCE,analyze,comparison,evaluate,norm,segments
+from night_policy import IF_ADDON,STATION_EVIDENCE,analyze,comparison,evaluate,norm,plain_family_query,segments
 from night_addons import fetch, selection
 from night_ten_fixtures import read
 from night_ten_live import packet as old_packet
@@ -201,7 +201,8 @@ def customer(db,params,*,embedded=False,provider=None,trace=None,save_selection=
                         + offer(card) + '</section>')
     else:
         items = list(answer["cards"])
-        if norm(q).strip() in ("anydesk","any desk") and not reply and len(items)==3:
+        family_query = plain_family_query(q) if not reply else None
+        if (family_query or norm(q).strip()) in ("anydesk","any desk") and not reply and len(items)==3:
             addon = fetch(db,"404144")
             if addon and "custom namespace" in norm(addon["name"]) and "standard" in norm(addon["name"]):
                 items.append(addon)
@@ -218,7 +219,7 @@ def customer(db,params,*,embedded=False,provider=None,trace=None,save_selection=
         if secondary:
             summary += (f'<section data-secondary-offer="{separate_id}"><h2>{E(heading)}</h2>'
                         + offer(secondary[0], True) + '</section>')
-        if q in {row["query"] for row in target_specs()} and not reply and not sku and items and len(answer["items"])<4:
+        if (family_query or q) in {row["query"] for row in target_specs()} and not reply and not sku and items and len(answer["items"])<4:
             extra = selection(db, q, answer, items[0]["id"])
             if extra:
                 summary += advisor_addons(db, extra, "", f'В дополнение к {items[0]["name"]}')

@@ -20,7 +20,7 @@ def norm(text):
 ALIAS_TEXT={
     "I01":r"astra\s*linux|астр[аы]\s*линукс|(?:тех\s*поддерж\w*|сопровожд\w*)\s+(?:для\s+)?(?:astra|астр[аы])\b",
     "I02":r"(?:microsoft\s+|майкрософт\s+)?(?:office|о[ф]+ис)\s+(?:20\d{2}\s+)?(?:home\s*(?:and|&)\s*business|для\s+дома\s+и\s+бизнеса)",
-    "I03":r"(?:kaspersky|касперск\w*)\s*(?:small\s*office\s*security|смол\w*\s*офис\w*\s*секьюрити)|\bksos\b",
+    "I03":r"(?:kaspersky|касперск\w*)\s*(?:для\s+малого\s+офиса\s+)?(?:small\s*office\s*security|смол\w*\s*офис\w*\s*секьюрити)|\bksos\b",
     "I04":r"(?:крипто[\s-]*про|crypto[\s-]*pro)\s*(?:csp|цсп|ссп)",
     "I05":r"\bany[\s-]*desk\b|\bани[\s-]*деск\b|\bэн[иэ]деск\b",
     "I06":r"(?:кибер|cyber)[\s-]*(?:б[еэ]кап|backup)\w*",
@@ -122,6 +122,48 @@ DENY_PRICE=re.compile(r"\s*(?:(?:за\s+(?:позици\w*|единиц\w*|ли�
 DENY_QUANTITY=re.compile(r"^\s+(?:(?:покупа\w*|брать|использова\w*|оформля\w*)\s+)?(?:нельзя|не (?:покупа\w*|бер\w*|подходит)|исключен\w*)\b")
 APPROVED_DEFAULTS={"I01":"new","I02":"new","I03":"new","I04":"base","I05":"base","I06":"new","I07":"new","I08":"base","I09":"renew","I10":"subscription"}
 ORIGINALS={norm(x["query"]):x["id"] for x in target_specs()}
+FAMILY_QUERIES={family:query for query,family in ORIGINALS.items()}
+FAMILY_CONTEXT = {
+    "I01": ("", r"(?:special edition|se)?"),
+    "I02": (r"(?:для домашнего офиса нужен)?", ""),
+    "I03": ("", ""),
+    "I04": (r"(?:криптопровайдер)?", r"(?:(?:версия|версии)\s+)?5[.,]0"),
+    "I05": ("", r"(?:для удаленной поддержки|для подключения к рабочему компьютеру)?"),
+    "I06": (r"(?:резервное копирование)?", r"(?:от киберпротект(?:а)?)?"),
+    "I08": ("", r"(?:для встреч с командой)?"),
+}
+BUYING_PREFIX = re.compile(
+    r"^(?:пожалуйста[ ,]+)?(?:покаж(?:и|ите)(?:\s+предложения)?|найд(?:и|ите)|"
+    r"подбер(?:и|ите)|ищу|нуж(?:ен|на|но|ны))\s+"
+)
+
+
+def plain_family_query(query):
+    """Canonical family for non-restrictive wording around an explicit offer name."""
+    text = " ".join(norm(query).split())
+    if text in ORIGINALS:
+        return None
+    hits = [(family, match) for family, pattern in ALIASES.items() for match in pattern.finditer(text)]
+    if len(hits) != 1:
+        return None
+    family, match = hits[0]
+    contexts = FAMILY_CONTEXT.get(family)
+    if not contexts or family not in FAMILY_QUERIES:
+        return None
+    leading = text[:match.start()]
+    prefix = BUYING_PREFIX.sub("", leading).strip()
+    suffix = text[match.end():].strip()
+    if not leading and not suffix and (family!="I03" or " для малого офиса " not in match.group()):
+        return None
+    if not re.fullmatch(contexts[0], prefix) or (suffix and not re.fullmatch(contexts[1], suffix)):
+        return None
+    reading = analyze(query)
+    neutral = {"I02": {"year": "2024"}, "I04": {"version": "5.0"}}.get(family, {})
+    if reading.ask or reading.role or reading.variant or any(
+        neutral.get(key)!=value for key,value in reading.attrs.items()
+    ):
+        return None
+    return FAMILY_QUERIES[family]
 STATION_EVIDENCE={
     "197894":"https://store.softline.ru/kripto-pro/-197894/",
 }
@@ -670,7 +712,13 @@ def evaluate(db,query,*,reply=None,model=None,initial=None,need_proposal=None):
         if is_catalog_title(original_query,literal["results"]):
             preserved,_=baseline(db,original_query,literal)
             return dict(prior=preserved,rules=preserved,hybrid=preserved,local=preserved,trace={})
-    raw=initial if initial is not None else (baseline_search(db,query) if analyze(query).family else improve(db,query,baseline_search))
+    family_query = plain_family_query(query) if not reply else None
+    if initial is not None:
+        raw = initial
+    elif analyze(query).family:
+        raw = baseline_search(db, family_query or query)
+    else:
+        raw = improve(db, query, baseline_search)
     prior,_=baseline(db,query,raw)
     if not reply and raw["interpretation"]["mode"]=="catalog_title" and raw["results"]:
         return dict(prior=prior,rules=prior,hybrid=prior,local=prior,trace={})

@@ -15,9 +15,10 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "Репозитор
 from storefront import StorefrontHandler, storefront_page, storefront_shell
 from web_c import CHOICES_SCHEMA, SELECTION_SCHEMA, UPGRADE_SCHEMA, active_result, main
 from web_b import REQUEST_ID, insert_result, read_event
+from search_c import search
 from night_demo import advisor_addons, customer, option_card
 from night_inventory import target_specs
-from night_policy import analyze, needs_for, norm
+from night_policy import analyze, needs_for, norm, plain_family_query
 from showroom_provider import ShowroomProvider
 
 EXAMPLES = {
@@ -112,7 +113,13 @@ def result_target(db, cards):
     return links[0] if len(links)==1 else None
 
 
+def showroom_search(db, query):
+    family_query = plain_family_query(query)
+    return search(db, family_query or query, recommendation_query=query)
+
+
 class LocalHandler(StorefrontHandler):
+    engine = staticmethod(showroom_search)
     provider = None
     render_page = staticmethod(partial(storefront_page, advisor=True))
 
