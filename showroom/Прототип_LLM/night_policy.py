@@ -311,7 +311,7 @@ def attributes(code,parts,start,role):
         if code in ("I01","I04","I06"):
             if re.search(r"(?:физическ\w+\s+сервер\w*|\bсервер\w*\s+поставк|для сервера|на сервер|\bсервер\w*\b)",p):
                 values["deployment"]="physical" if "физическ" in p else "server"
-            if re.search(r"рабоч\w+\s+(?:станци|мест|пк)|рабоч\w+\s+станци",p):values["deployment"]="station"
+            if re.search(r"рабоч\w+\s+(?:станци|мест|пк|компьютер)",p):values["deployment"]="station"
             if re.search(r"виртуальн\w+\s+(?:машин|сервер)|\bвм\b",p):values["deployment"]="virtual"
         if code=="I01":
             for label,token in ARCHITECTURES.items():
@@ -669,23 +669,110 @@ def recovered_family_query(query):
 NEEDS = (
     ("remote_need", r"(?:подключ|доступ|управля)\w*.{0,36}(?:компьютер|рабоч\w* (?:пк|стол))|удаленн\w+ доступ",
      {"I05"}, "Вы выбираете программу удалённого доступа впервые или расширяете действующую лицензию?"),
-    ("office_need", r"редактор\w* (?:таблиц|текст)|работать с документами|офисн\w+ пакет",
+    ("office_need", r"редактор\w* (?:таблиц|текст)|работ(?:а|ать)\w* с документами|офисн\w+ пакет",
      {"I02","I10"}, "Вам нужна бессрочная лицензия на один ПК или семейная подписка на несколько пользователей?"),
     ("security_need", r"антивирус|защи\w* .{0,35}от вирусов",
      {"I03","I09"}, "Это первая покупка защиты или вы продлеваете действующую лицензию?"),
     ("backup_need", r"резервн\w+ копи|восстанов\w* файл",
      {"I06"}, "Что требуется защищать — рабочий компьютер, сервер или виртуальную машину?"),
 )
+NEED_LABELS = {
+    "remote_need": "удалённый доступ", "office_need": "работу с документами",
+    "security_need": "защиту от вирусов", "backup_need": "резервные копии",
+}
+OFFICE_ONCE = re.compile(r"бессрочн\w*|разов\w*")
+OFFICE_FAMILY = re.compile(r"семейн\w* (?:подписк\w*|лицензи\w*)")
+CLOUD_ALLOWED = re.compile(r"разрешен\w* облак|облак\w*.{0,22}(?:разрешено|допускается|можно)|облачн\w+ подписк")
+CLOUD_DENIED = re.compile(r"без облак|облак\w*.{0,30}(?:запрещ|нельзя|не разреш)|копи\w* только у нас|на сво[её]м оборудовани")
+
+
+def literal_needs(text):
+    return [item for item in NEEDS if matches(re.compile(item[1]), text)]
 
 
 def needs_for(text,*,expand=False,use_cache=False,proposal=None):
     from need_advisor import route
-    found=[item for item in NEEDS if re.search(item[1],text)]
-    if len(found)>1:return []
+    found = literal_needs(text)
+    if len(found)>1:
+        return []
     literal=found[0][0].removesuffix("_need") if found else None
     if not literal and not expand:return []
     topic,_,_=route(text,literal,use_cache=use_cache,proposal=proposal)
     return [item for item in NEEDS if item[0]==topic+"_need"]
+
+
+def discovery_choice(axis, query, clauses):
+    """Interpret unnamed tasks and keep independent filters across replies."""
+    transcript = ". ".join((query, *clauses))
+    if axis == "office_need":
+        product = None
+        start = 0
+        for i, part in enumerate(clauses):
+            one = bool(matches(OFFICE_ONCE, part))
+            family = bool(matches(OFFICE_FAMILY, part))
+            if one != family:
+                chosen = "Office для дома и бизнеса 2024" if one else "Microsoft 365 Family"
+                if chosen != product:
+                    product, start = chosen, i
+        details = ". ".join(([query] if start == 0 else []) + clauses[start:])
+        # A licence change replaces seats and term. Keep the common budget.
+        if start:
+            previous = attributes("I02", segments(query) + clauses[:start], 0, None)
+            current = attributes("I02", clauses[start:], 0, None)
+            budget_removed = re.search(
+                r"(?:лимит|бюджет|ограничение).{0,16}(?:отменили|сняли)|без ценового ограничения", details)
+            if "price_limit" in previous and "price_limit" not in current and not budget_removed:
+                op, amount = previous["price_limit"]
+                bound = {"le": "до", "lt": "дешевле", "ge": "от", "gt": "дороже"}[op]
+                details += f". {bound} {amount} рублей"
+        return product, details, None
+    if axis == "remote_need":
+        parts = segments(transcript)
+        role, start = None, 0
+        new_license = re.compile(r"покупаем впервые|первая покупка|впервые|новая лицензия")
+        for i, part in enumerate(parts):
+            if matches(ROLE_PHRASES["addon"], part):
+                next_role = "addon"
+            elif matches(new_license, part):
+                next_role = "base"
+            else:
+                continue
+            if next_role != role:
+                start = i if role else 0
+                role = next_role
+        details = ". ".join(parts[start:])
+        reading = analyze("AnyDesk. " + details)
+        if role == "addon" or reading.role == "addon":
+            return "AnyDesk", details, None
+        if role == "base" and reading.variant:
+            return "AnyDesk", details, None
+        if role == "base":
+            return None, details, "Какой тариф нужен — Solo, Standard или Advanced?"
+        return None, transcript, "Это новая лицензия или расширение? Для расширения укажите число сеансов и действующий тариф."
+    if axis == "security_need":
+        hints = analyze("Kaspersky Small Office Security. " + transcript)
+        if hints.role == "renew":
+            return None, transcript, "Как называется антивирус, лицензию которого вы продлеваете?"
+        if hints.role == "new" or re.search(r"первая покупка|покупаем впервые", transcript):
+            if hints.attrs.get("quantity") and hints.attrs.get("duration"):
+                return "Kaspersky Small Office Security. Новая лицензия", transcript, None
+            return None, transcript, "Сколько компьютеров нужно защитить и на какой срок?"
+        return None, transcript, None
+    location = None
+    for part in segments(transcript):
+        if CLOUD_DENIED.search(part):
+            location = "local"
+        elif matches(CLOUD_ALLOWED, part):
+            location = "cloud"
+    if location == "local":
+        return None, transcript, ""
+    hints = analyze("Кибер Бэкап Облачный. " + transcript)
+    target_known = hints.attrs.get("quantity") or hints.attrs.get("deployment")
+    if target_known and location == "cloud":
+        return "Кибер Бэкап Облачный", transcript, None
+    if target_known:
+        return None, transcript, "Где нужно хранить копию — на своём оборудовании или в облаке?"
+    return None, transcript, None
 
 
 def evaluate(db,query,*,reply=None,model=None,initial=None,need_proposal=None):
@@ -741,51 +828,53 @@ def evaluate(db,query,*,reply=None,model=None,initial=None,need_proposal=None):
         return dict(prior=prior,rules=decision,hybrid=decision,local=decision,trace={})
     if not reading.family:
         expand=not any(raw.get(k) for k in ("results","candidate_queries","clarification","offer_question"))
-        found=needs_for(text,expand=expand)
-        advised=False
+        found = literal_needs(text) or needs_for(text, expand=expand)
+        advised = False
         if not found and expand:
-            found=needs_for(text,expand=True,use_cache=True,proposal=need_proposal)
-            advised=bool(found)
-        def discovery_result(candidate):
-            if not advised:return candidate
-            return dict(prior=prior,rules=prior,local=prior,hybrid=candidate["local"],trace={"need_model":True})
-        if len(found)==1:
-            axis,_,families,question=found[0]
-            named=analyze(reply or "")
+            found = needs_for(text, expand=True, use_cache=True, proposal=need_proposal)
+            advised = bool(found)
+
+        def discovery_result(decision):
+            decision["needs_dialogue"] = True
+            return dict(prior=prior, rules=decision if not advised else prior,
+                        local=decision if not advised else prior, hybrid=decision,
+                        trace={"need_model": advised})
+
+        details = latest
+        explain = query
+        if len(found) > 1:
+            selected = []
+            for part in latest:
+                selected = [item for item in literal_needs(part) if item in found]
+                if len(selected) == 1:
+                    break
+            if len(selected) != 1:
+                decision = result("ask", reading, axis="task")
+                labels = " или ".join(NEED_LABELS[axis] for axis, *_ in found)
+                decision["question"] = f"Что подбираем сначала — {labels}?"
+                return discovery_result(decision)
+            found = selected
+            explain = ""
+        if found:
+            axis, _, families, question = found[0]
+            named = analyze(reply or "")
             if named.family in families:
-                return discovery_result(evaluate(db,query+". "+reply))
-            product=None
-            followup="Как называется нужный продукт или действующий тариф?"
+                scoped = evaluate(db, (explain + ". " if explain else "") + reply)
+                return discovery_result(scoped["local"])
             if reply:
-                choice=norm(reply)
-                if axis=="office_need":
-                    one=bool(matches(re.compile(r"бессрочн\w*|разов\w*"),choice))
-                    recurring=bool(matches(re.compile(r"семейн\w*"),choice))
-                    if one!=recurring:
-                        product="Office для дома и бизнеса 2024" if one else "Microsoft 365 Family"
-                elif axis=="security_need":
-                    hints=analyze("Kaspersky Small Office Security. "+reply)
-                    if hints.role=="new":
-                        if hints.attrs.get("quantity") and hints.attrs.get("duration"):
-                            product="Kaspersky Small Office Security"
-                        else:followup="Сколько компьютеров нужно защитить и на какой срок?"
-                    elif hints.role=="renew":
-                        followup="Как называется антивирус, лицензию которого вы продлеваете?"
-                elif axis=="backup_need":
-                    if (re.search(r"разрешен\w* облак|облак\w* (?:разреш|допуска)|облачн\w+ подписк",choice)
-                        and not re.search(r"без облак|облак\w*.{0,30}(?:запрещ|нельзя|не разреш)",text+" "+choice)):
-                        hints=analyze("Кибер Бэкап Облачный. "+reply)
-                        if hints.attrs.get("quantity") or hints.attrs.get("deployment"):
-                            product="Кибер Бэкап Облачный"
-                    else:followup="Где нужно хранить копию — на своём оборудовании или в облаке?"
+                product, constraints, followup = discovery_choice(axis, explain, details)
                 if product:
-                    candidate=evaluate(db,product+". "+query+". "+reply)
-                    for arm in ("local","rules","hybrid"):
-                        candidate[arm]["discovery"]=product
+                    candidate = evaluate(db, product + ". " + constraints)["local"]
+                    candidate["discovery"] = product.split(". ")[0]
                     return discovery_result(candidate)
-            decision=result("ask",reading,axis=axis)
-            decision["question"]=question if not reply else followup
-            return discovery_result(dict(prior=prior,rules=decision,hybrid=decision,local=decision,trace={}))
+                if followup == "":
+                    decision = result("empty", reading, axis=axis)
+                    decision["empty_reason"] = "В демонстрационном каталоге не удалось подтвердить хранение копий только на вашем оборудовании."
+                    return discovery_result(decision)
+                question = followup or question
+            decision = result("ask", reading, axis=axis)
+            decision["question"] = question
+            return discovery_result(decision)
     if not reading.family:
         if raw.get("spelling_prompt"):
             prior["spelling_prompt"]=raw["spelling_prompt"]

@@ -174,13 +174,8 @@ def customer(db,params,*,embedded=False,provider=None,trace=None,save_selection=
             if {k for k,_ in contrasted}=={"I02","I10"}:
                 facts="<p>Office 2024 оформляется бессрочно на один ПК. Microsoft 365 Family действует год и рассчитан на шесть пользователей.</p>"
             summary+=facts+"<div class=\"grid\">"+"".join(offer(card) for _,card in contrasted)+"</div>"
-        if len(turns)<3:
-            hidden="".join(f'<input type="hidden" name="{key}" value="{E(value)}">' for key,value in zip(("first","second"),turns))
-            method,action=("post","/assist") if embedded else ("get","/")
-            summary+=f'''<form class="consult-reply" method="{method}" action="{action}"><input type="hidden" name="q" value="{E(q)}">{hidden}
-<label for="reply">Ваш ответ</label><input id="reply" name="reply" maxlength="400" required><button>Уточнить</button></form>'''
-        else:
-            summary+="<p>Пока выбрать поставку не удалось. Проверьте указанное условие и вернитесь к подбору.</p>"
+        if len(turns) >= 3:
+            summary += "<p>Продолжить подбор можно новым запросом. Укажите в нём действующие условия.</p>"
         summary+="</section>"
     elif answer["action"]=="empty":
         attrs=answer["attributes"]
@@ -193,7 +188,7 @@ def customer(db,params,*,embedded=False,provider=None,trace=None,save_selection=
         if answer.get("purchase_cancelled"):
             summary='<section data-decision="empty"><h2>Подбор остановлен</h2><p>Вы отменили покупку.</p></section>'
         else:
-            summary=f'<section data-decision="empty"{proof_flag}><h2>Подходящее предложение не подтверждено</h2><p>{E(details)}</p></section>'
+            summary=f'<section data-decision="empty"{proof_flag}><h2>Подходящее предложение не подтверждено</h2><p>{E(answer.get("empty_reason") or details)}</p></section>'
         if card := answer.get("budget_alternative"):
             ceiling = Decimal(attrs["price_limit"][1])
             delta = Decimal(str(card["price"])) - ceiling
@@ -233,6 +228,13 @@ def customer(db,params,*,embedded=False,provider=None,trace=None,save_selection=
             else:
                 summary += (f'<section><h2>{heading}</h2>'
                             '<p>К выбранной поставке пока нет проверенных дополнений по указанным условиям.</p></section>')
+    if len(turns) < 3 and not sku and (answer["action"] == "ask" or answer.get("needs_dialogue")):
+        hidden = "".join(f'<input type="hidden" name="{key}" value="{E(value)}">'
+                         for key,value in zip(("first", "second"), turns))
+        method, action = ("post", "/assist") if embedded else ("get", "/")
+        label, button = ("Ваш ответ", "Уточнить") if answer["action"] == "ask" else ("Изменить условия", "Обновить подбор")
+        summary += f'''<form class="consult-reply" method="{method}" action="{action}"><input type="hidden" name="q" value="{E(q)}">{hidden}
+<label for="reply">{label}</label><input id="reply" name="reply" maxlength="400" required><button>{button}</button></form>'''
     if answer.get("spelling_prompt") and answer["items"]:
         summary=f'<p>{E(answer["spelling_prompt"])}</p>'+summary
     if answer.get("discovery") and answer["items"]:

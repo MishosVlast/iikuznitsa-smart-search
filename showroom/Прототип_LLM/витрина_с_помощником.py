@@ -19,7 +19,7 @@ from search_b import EXPLICIT_ID
 from search_c import search
 from night_demo import advisor_addons, customer, option_card
 from night_inventory import target_specs
-from night_policy import analyze, needs_for, norm, plain_family_query, price_limit
+from night_policy import analyze, literal_needs, needs_for, norm, plain_family_query, price_limit
 from showroom_provider import ShowroomProvider
 
 EXAMPLES = {
@@ -149,7 +149,7 @@ class LocalHandler(StorefrontHandler):
                                     or reading.attrs.get("comparison") or reading.attrs.get("operating_system")
                                     or reading.attrs.get("no_token"))
             else:
-                needs_advice = bool(needs_for(norm(query), expand=True, use_cache=True))
+                needs_advice = bool(literal_needs(norm(query)) or needs_for(norm(query), expand=True, use_cache=True))
             if needs_advice:
                 return self.advisor({"q": query})
         super().submit_query(query, request_id)
