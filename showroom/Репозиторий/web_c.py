@@ -12,7 +12,7 @@ from nested_addons import enabled
 from product_labels import apply_catalog_labels, product_label
 from workflow_addons import variant_label
 from upgrade_search import LICENSE_MODELS
-from search_c import ROLE_OPTIONS, answer_upgrade, recommendation, role_results, search, shown_ids
+from search_c import ROLE_OPTIONS, answer_upgrade, card_group, recommendation, role_results, search, shown_ids
 from web_b import REQUEST_ID, SearchHandler, insert_result, main, read_event
 
 
@@ -24,8 +24,14 @@ for (const group of document.querySelectorAll('[data-switch-options]')) {
     const select = document.createElement('select');
     variants.forEach((variant, index) => {
         const link = variant.querySelector('a');
-        select.add(new Option(link.dataset.productLabel || link.textContent, String(index)));
+        const model = link.dataset.productLabel || link.textContent;
+        select.add(new Option(model, String(index)));
+        const name = document.createElement('p');
+        name.className = 'variant-model';
+        name.textContent = model;
+        link.before(name);
         link.textContent = 'Открыть товар в магазине';
+        link.setAttribute('aria-label', 'Открыть в магазине: ' + model);
         const button = variant.querySelector('button');
         if (button) button.textContent = 'Посмотреть дополнения';
     });
@@ -70,7 +76,7 @@ CREATE TABLE IF NOT EXISTS offer_selections (
 """
 
 
-def select_offer(journal, catalog, parent_id, sku):
+def select_offer(journal, catalog, parent_id, sku, *, advisor=False):
     with journal:
         journal.execute("BEGIN IMMEDIATE")
         chosen = saved_choice(journal, parent_id)
@@ -78,11 +84,13 @@ def select_offer(journal, catalog, parent_id, sku):
         event = read_event(journal, source_id)
         if event is None:
             return 404, None
+        result = json.loads(event[1])
+        if bool(result.get("advisor_selection")) != advisor:
+            return 404, None
         prior = journal.execute("SELECT request_id FROM offer_selections WHERE parent_id=? AND sku=?",
                                 (source_id, sku)).fetchone()
         if prior:
             return 303, prior[0]
-        result = json.loads(event[1])
         cards = [c for key in ("results", "suggestions", "variant_picker") for c in result.get(key, [])]
         for group in (result.get("offer_question") or {}).get("groups", []):
             cards.extend(group["cards"])
@@ -103,13 +111,14 @@ def select_offer(journal, catalog, parent_id, sku):
         if path:
             options = selected.get("recommendation", {}).get("choices", [])
             seen_ids = {c["id"] for c in additions}
-            seen_groups = {c.get("variant_group") or c["id"] for c in options if c["id"] in seen_ids}
-            options.sort(key=lambda c: not c.get("direct_complement") and
-                         (c.get("variant_group") or c["id"]) in seen_groups)
+            seen_groups = {card_group(c) for c in options if c["id"] in seen_ids}
+            options.sort(key=lambda c: not c.get("direct_complement") and card_group(c) in seen_groups)
             selected["addon_path"] = path
             selected["previous_result"] = source_id
         if shown_ids(selected) != [sku]:
             return 409, None
+        if advisor:
+            selected["advisor_selection"] = True
         request_id = uuid4().hex
         if not insert_result(journal, request_id, event[0], selected):
             raise sqlite3.IntegrityError("Selection ID already exists")
@@ -173,7 +182,7 @@ def choose(journal, catalog, parent_id, token, option):
             return 409, None
 
         selected = branches[option]
-        selected["recommendation"] = recommendation(catalog, selected)
+        selected["recommendation"] = recommendation(catalog, selected, query)
         request_id = uuid4().hex
         if not insert_result(journal, request_id, query, selected):
             raise sqlite3.IntegrityError("Clarification ID already exists")
@@ -183,7 +192,8 @@ def choose(journal, catalog, parent_id, token, option):
         return 303, request_id
 
 
-def extra_content(result, parent_id):
+def extra_content(result, parent_id, *, addon_route="/select-offer",
+                  return_route="/?result=", addon_heading=None, addon_price=None):
     question = result.get("clarification")
     if question and question.get("kind") == "upgrade":
         package = ""
@@ -224,13 +234,14 @@ def extra_content(result, parent_id):
 
     related = result.get("recommendation") or {}
     previous = result.get("previous_result")
-    back = f'<p><a href="/?result={escape(previous)}">Вернуться к предыдущему товару</a></p>' if previous else ""
+    back = (f'<p><a href="{escape(return_route + previous)}">Вернуться к предыдущему товару</a></p>'
+            if previous else "")
 
     def inspect_offer(card, label=None):
         caption = f'Дополнения · {label}' if label else 'Посмотреть дополнения'
         if not parent_id or (not related.get("browse_nested") and (result.get("addon_path") or not card.get("task"))):
             return ""
-        return (f'<form action="/select-offer" method="post" class="addon-select">'
+        return (f'<form action="{escape(addon_route)}" method="post" class="addon-select">'
                 f'<input type="hidden" name="parent_id" value="{escape(parent_id)}">'
                 f'<input type="hidden" name="sku" value="{escape(card["id"])}">'
                 f'<button type="submit">{escape(caption)}</button></form>')
@@ -241,7 +252,7 @@ def extra_content(result, parent_id):
         edition = re.fullmatch(r"Новософт Handy Backup \(лицензии\), стоимость 1 лицензии (?:для )?версии (Standard|Professional)", base_name)
         if edition:
             base_name = f"Handy Backup {edition[1]}"
-        heading = f"Дополнения — {base_name}" if base_name else "Дополнения к выбранному товару"
+        heading = addon_heading or (f"Дополнения — {base_name}" if base_name else "Дополнения к выбранному товару")
         items = []
         groups = {}
         group_sources = {}
@@ -261,6 +272,9 @@ def extra_content(result, parent_id):
             if group == "hdmi":
                 label = variant_label("hdmi", card["name"]) or label
             variant_title = card.get("variant_title")
+            sku = escape(card["id"])
+            price = addon_price(card) if addon_price else ""
+            price_html = f'<p class="small">{escape(price)}</p>' if price else ""
             marker = ""
             description = card["reason"]
             if card.get("kind") == "g3410_ink":
@@ -283,12 +297,12 @@ def extra_content(result, parent_id):
                     group_heading = card.get("task") or variant_title
                     group_label = f'<p>{escape(variant_title)}</p>' if group_heading != variant_title else ""
                     group_attr = ' data-switch-options' if group == 'switch' else ''
-                    groups[group].append(f'<li><h3>{escape(group_heading)}</h3>{group_label}'
+                    groups[group].append(f'<li data-addon-group="{escape(group)}"><h3>{escape(group_heading)}</h3>{group_label}'
                                          f'<p>{escape(description)}</p><div class="addon-variants"{group_attr}>')
                 variant_name = f'{title} · {label}' if group == 'switch' else title
-                groups[group].append(f'<div class="addon-variant"><a href="{escape(card["url"])}" '
+                groups[group].append(f'<div class="addon-variant" data-addon-sku="{sku}"><a href="{escape(card["url"])}" '
                                      f'data-product-label="{escape(variant_name)}" title="{escape(variant_name)}">'
-                                     f'{marker}{escape(label)}</a>{inspect_offer(card, label)}</div>')
+                                     f'{marker}{escape(label)}</a>{price_html}{inspect_offer(card, label)}</div>')
                 continue
             if card.get("task"):
                 heading_html = (f'<h3>{escape(card["task"])}</h3>'
@@ -301,12 +315,13 @@ def extra_content(result, parent_id):
             if others and parent_id:
                 options = "".join(f'<option value="{escape(m["id"])}">{escape(product_label(m) + (" · " + m["facts"] if m.get("facts") else ""))}</option>' for m in others)
                 model_picker = (f'<details class="other-models"><summary>Другие варианты для этой задачи ({len(others)})</summary>'
-                                f'<form action="/select-offer" method="post" class="addon-select model-select">'
+                                f'<form action="{escape(addon_route)}" method="post" class="addon-select model-select">'
                                 f'<input type="hidden" name="parent_id" value="{escape(parent_id)}">'
                                 f'<label>Модель <select name="sku">{options}</select></label>'
                                 f'<button type="submit">Открыть выбранную модель и дополнения</button>'
                                 f'</form></details>')
-            items.append(f'<li>{heading_html}{facts}<p>{escape(card["reason"])}</p>{source_link}{inspect_offer(card)}{model_picker}</li>')
+            items.append(f'<li data-addon-sku="{sku}">{heading_html}{facts}<p>{escape(card["reason"])}</p>'
+                         f'{price_html}{source_link}{inspect_offer(card)}{model_picker}</li>')
         rendered = (
             ''.join(groups[item]) + '</div>' + group_sources[item] + '</li>' if item in groups else item
             for item in items
@@ -320,8 +335,8 @@ def extra_content(result, parent_id):
         return back
     card = related["card"]
     base_name = next((product_label(c) for c in result.get("results", []) if c["id"] == related["base_id"]), "выбранный товар")
-    return f"""{back}<section aria-labelledby="recommendation-title">
-<h2 id="recommendation-title">Дополнение — {escape(base_name)}</h2>
+    return f"""{back}<section aria-labelledby="recommendation-title" data-addon-sku="{escape(card['id'])}">
+<h2 id="recommendation-title">{escape(addon_heading or 'Дополнение — ' + base_name)}</h2>
 <h3><a href="{escape(card["url"])}">{escape(product_label(card))}</a></h3>
 <p class="sku">SKU {escape(card["id"])} · доступен по срезу каталога</p>
 <p>{escape(related["reason"])}</p>
@@ -346,32 +361,36 @@ class CHandler(SearchHandler):
             values["extra"] = extra_content(result, self.result_id)
         super().send_page(status, **values)
 
+    def handle_selection(self, form, *, advisor=False):
+        if form is None:
+            return
+        if set(form) != {"parent_id", "sku"} or any(len(v) != 1 for v in form.values()):
+            return self.send_error(400)
+        parent_id, sku = form["parent_id"][0], form["sku"][0]
+        if not REQUEST_ID.fullmatch(parent_id) or not (sku.isascii() and sku.isdecimal() and len(sku) <= 32):
+            return self.send_error(400)
+        try:
+            with closing(sqlite3.connect(self.server.journal)) as journal, closing(
+                sqlite3.connect(self.server.catalog_uri, uri=True)
+            ) as catalog:
+                journal.execute("PRAGMA foreign_keys=ON")
+                status, request_id = select_offer(journal, catalog, parent_id, sku, advisor=advisor)
+        except sqlite3.Error:
+            self.send_page(503, message="Выбор временно недоступен. Повторите попытку.")
+            return
+        if status != 303:
+            return self.send_error(status)
+        if advisor:
+            self.send_response(303)
+            self.send_header("Location", f"/assist?result={request_id}")
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+        else:
+            self.redirect_result(request_id)
+
     def do_POST(self):
         if self.path == "/select-offer":
-            form = self.read_form()
-            if form is None:
-                return
-            if set(form) != {"parent_id", "sku"} or any(len(v) != 1 for v in form.values()):
-                self.send_error(400)
-                return
-            parent_id, sku = form["parent_id"][0], form["sku"][0]
-            if not REQUEST_ID.fullmatch(parent_id) or not (sku.isascii() and sku.isdecimal() and len(sku) <= 32):
-                self.send_error(400)
-                return
-            try:
-                with closing(sqlite3.connect(self.server.journal)) as journal, closing(
-                    sqlite3.connect(self.server.catalog_uri, uri=True)
-                ) as catalog:
-                    journal.execute("PRAGMA foreign_keys=ON")
-                    status, request_id = select_offer(journal, catalog, parent_id, sku)
-            except sqlite3.Error:
-                self.send_page(503, message="Выбор временно недоступен. Повторите попытку.")
-                return
-            if status == 303:
-                self.redirect_result(request_id)
-            else:
-                self.send_error(status)
-            return
+            return self.handle_selection(self.read_form())
         if self.path != "/clarify":
             super().do_POST()
             return

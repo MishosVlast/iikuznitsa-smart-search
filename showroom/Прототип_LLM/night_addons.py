@@ -50,12 +50,18 @@ def prepare():
     put_sealed(OUT/"addons-reviewed.json",data)
     print("reviewed",len(data),sum(len(x["choices"]) for x in data.values()),flush=True)
 
-def suggest(db,query,decision,selected):
-    if decision["action"]!="pick" or selected not in decision["items"]:return []
-    base=fetch(db,selected)
-    if not base:return []
+def selection(db, query, decision, selected):
+    if decision["action"] != "pick" or selected not in decision["items"] or not fetch(db, selected):
+        return None
     result = catalog_search(db, selected, recommendation_query=query)
-    related = result.get("recommendation", {})
+    if [card["id"] for card in result["results"]] != [selected]:
+        return None
+    return result
+
+
+def suggest(db,query,decision,selected):
+    result = selection(db,query,decision,selected)
+    related = (result or {}).get("recommendation", {})
     choices = list(related.get("choices", []))
     if related.get("status") == "shown":
         choices = [dict(related["card"], task="Хранение ключа электронной подписи",
@@ -66,7 +72,7 @@ def suggest(db,query,decision,selected):
         if not card or card["id"] == selected or card["url"]!=c["url"]:
             continue
         found.append(dict(id=card["id"],name=c.get("display_name",card["name"]),url=card["url"],
-                          price=card["price"],currency=card["currency"],task=c["task"],reason=c["reason"],
+                          price=card["price"],currency=card["currency"],task=c.get("task"),reason=c["reason"],
                           source=c.get("source"),kind=c.get("kind")))
     return found
 

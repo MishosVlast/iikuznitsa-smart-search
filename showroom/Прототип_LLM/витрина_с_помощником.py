@@ -3,16 +3,19 @@ from contextlib import closing
 from html import escape
 from pathlib import Path
 from functools import lru_cache, partial
+import json
 import logging
 import os
 import sqlite3
 import sys
 from urllib.parse import parse_qs, urlsplit
+from uuid import uuid4
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "Репозиторий"))
 from storefront import StorefrontHandler, storefront_page, storefront_shell
-from web_c import CHOICES_SCHEMA, SELECTION_SCHEMA, UPGRADE_SCHEMA, main
-from night_demo import customer
+from web_c import CHOICES_SCHEMA, SELECTION_SCHEMA, UPGRADE_SCHEMA, active_result, main
+from web_b import REQUEST_ID, insert_result, read_event
+from night_demo import advisor_addons, customer, option_card
 from night_inventory import target_specs
 from night_policy import analyze, needs_for, norm
 from showroom_provider import ShowroomProvider
@@ -23,15 +26,37 @@ EXAMPLES = {
     "office": ("Office в пределах бюджета", "Office для дома и бизнеса 2024 до 35000 рублей"),
 }
 LIMITS = {"q": 1000, "first": 400, "second": 400, "reply": 400, "sku": 32}
+ADVISOR_SCHEMA = """
+CREATE TABLE IF NOT EXISTS advisor_events (
+    event_id INTEGER PRIMARY KEY,
+    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    source TEXT NOT NULL,
+    provider_status TEXT NOT NULL,
+    action TEXT NOT NULL,
+    items TEXT NOT NULL,
+    selected_sku TEXT
+)
+"""
 
 
-def advisor_page(params, catalog_uri, message="", *, provider=None):
+def advisor_page(params, catalog_uri, message="", *, provider=None, trace=None,
+                 save_selection=None, stored=None):
     query = params.get("q", "")
     answer = ""
     if query and not message:
         with closing(sqlite3.connect(catalog_uri, uri=True)) as catalog:
             catalog.row_factory = sqlite3.Row
-            answer = customer(catalog, params, embedded=True, provider=provider)
+            if stored:
+                result_id, result = stored
+                card = result["results"][0]
+                heading = f'Дополнения для SKU {card["id"]}'
+                answer = option_card(catalog, card, query, None, False, None)
+                answer += advisor_addons(catalog, result, result_id, heading)
+                if result.get("recommendation", {}).get("status") not in {"options", "shown"}:
+                    answer += '<p>К выбранному товару пока нет проверенных дополнений.</p>'
+            else:
+                answer = customer(catalog, params, embedded=True, provider=provider, trace=trace,
+                                  save_selection=save_selection)
     question = (f'<form method="post" action="/assist" class="advisor-search"><label for="task">Что нужно подобрать?</label>'
                 f'<textarea id="task" name="q" required maxlength="1000" rows="2" '
                 f'placeholder="Например, нужен удалённый доступ для сотрудников">{escape(query)}</textarea>'
@@ -91,6 +116,13 @@ class LocalHandler(StorefrontHandler):
     provider = None
     render_page = staticmethod(partial(storefront_page, advisor=True))
 
+    @staticmethod
+    def load_result(journal, request_id):
+        row = active_result(journal, request_id)
+        if row and json.loads(row[1]).get("advisor_selection"):
+            return None
+        return row
+
     def send_page(self, status, **values):
         result = values.get("result")
         if result and result.get("results"):
@@ -103,21 +135,42 @@ class LocalHandler(StorefrontHandler):
         if not reading.explicit_original:
             if reading.family:
                 needs_advice = bool(reading.role or reading.ask or reading.attrs.get("price_limit")
-                                    or reading.attrs.get("comparison"))
+                                    or reading.attrs.get("comparison") or reading.attrs.get("operating_system")
+                                    or reading.attrs.get("no_token"))
             else:
                 needs_advice = bool(needs_for(norm(query), expand=True, use_cache=True))
             if needs_advice:
                 return self.advisor({"q": query})
         super().submit_query(query, request_id)
 
-    def advisor(self, params):
+    def save_advisor_selection(self, query, result):
+        result = {**result, "advisor_selection": True}
+        request_id = uuid4().hex
+        with closing(sqlite3.connect(self.server.journal)) as journal, journal:
+            if not insert_result(journal, request_id, query, result):
+                raise sqlite3.IntegrityError("Selection ID already exists")
+        return request_id
+
+    def advisor(self, params, *, stored=None):
+        trace = {}
         try:
-            body = advisor_page(params, self.server.catalog_uri, provider=self.provider)
+            body = advisor_page(params, self.server.catalog_uri, provider=self.provider, trace=trace,
+                                save_selection=self.save_advisor_selection, stored=stored)
             status = 200
         except (OSError, ValueError, LookupError, sqlite3.Error) as exc:
             logging.warning("Local advisor unavailable (%s)", type(exc).__name__)
             body = advisor_page(params, self.server.catalog_uri, "Подбор временно недоступен. Повторите запрос или откройте поиск по каталогу.")
             status = 503
+        if trace:
+            try:
+                with closing(sqlite3.connect(self.server.journal)) as journal, journal:
+                    journal.execute(
+                        "INSERT INTO advisor_events (source,provider_status,action,items,selected_sku) VALUES (?,?,?,?,?)",
+                        (trace["source"], trace["provider_status"], trace["action"],
+                         json.dumps(trace["items"]), trace["selected"]),
+                    )
+            except sqlite3.Error as exc:
+                logging.warning("Advisor journal unavailable (%s)", type(exc).__name__)
         self.send_response(status)
         self.send_header("Content-Type", "text/html; charset=utf-8")
         self.send_header("Cache-Control", "no-store")
@@ -136,6 +189,19 @@ class LocalHandler(StorefrontHandler):
             return self.send_error(400)
         if not args:
             return self.advisor({})
+        if result_id := args.get("result", [""])[0]:
+            if not REQUEST_ID.fullmatch(result_id):
+                return self.send_error(404)
+            try:
+                with closing(sqlite3.connect(self.server.journal)) as journal:
+                    row = read_event(journal, result_id)
+            except sqlite3.Error:
+                return self.send_error(503)
+            if row:
+                result = json.loads(row[1])
+                if result.get("advisor_selection"):
+                    return self.advisor({"q": row[0]}, stored=(result_id, result))
+            return self.send_error(404)
         key = args.get("example", [""])[0]
         if key not in EXAMPLES:
             return self.send_error(400)
@@ -151,6 +217,8 @@ class LocalHandler(StorefrontHandler):
             raw = parse_qs(self.rfile.read(int(length)).decode(), max_num_fields=len(LIMITS), strict_parsing=True, keep_blank_values=True)
         except (UnicodeError, ValueError):
             return self.send_error(400)
+        if set(raw) == {"parent_id", "sku"}:
+            return self.handle_selection(raw, advisor=True)
         if set(raw) == {"query", "request_id"} and all(len(v) == 1 for v in raw.values()):
             query = raw["query"][0].strip()
             if len(query) > LIMITS["q"]:
@@ -169,4 +237,4 @@ if __name__ == "__main__":
     if limit:
         folder = Path(__file__).resolve().parents[1] / "_данные/витрина-softline/model-usage"
         LocalHandler.provider = ShowroomProvider(folder, limit)
-    main(LocalHandler,(CHOICES_SCHEMA,SELECTION_SCHEMA,UPGRADE_SCHEMA),__doc__)
+    main(LocalHandler,(CHOICES_SCHEMA,SELECTION_SCHEMA,UPGRADE_SCHEMA,ADVISOR_SCHEMA),__doc__)

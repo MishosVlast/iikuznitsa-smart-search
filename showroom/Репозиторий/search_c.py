@@ -19,6 +19,16 @@ ROLE_OPTIONS = {"full": FULL, "support": SUPPORT}
 BASE_ID = "458203"
 ADDON_ID = "470907"
 SOURCE = "https://kb.rutoken.ru/pages/viewpage.action?pageId=86049306"
+ADDON_DECLINE = re.compile(
+    r"\b(?:без дополнени\w*|дополнени\w* не нужн\w*|ничего дополнительно(?: не нужн\w*)?)\b", re.I,
+)
+MAIN_ONLY = re.compile(r"\bтолько основн\w* (?:товар\w*|лицензи\w*|поставк\w*)\b", re.I)
+
+
+def product_query(query):
+    """Keep instructions about add-ons separate from the product request."""
+    requested, removed = ADDON_DECLINE.subn("", query)
+    return requested.strip(" ,.;:") if removed else query
 
 
 def shown_ids(result):
@@ -113,7 +123,7 @@ def card_group(card):
 
 
 def recommendation(db, result, query="", excluded=()):
-    if re.search(r"без дополнени|дополнени\w* не нужн|ничего дополнительно|только основн\w* (?:товар|лицензи|поставк)", query, re.I):
+    if ADDON_DECLINE.search(query) or MAIN_ONLY.search(query):
         return {"status": "declined"}
     related = _recommendation(db, result, query, excluded)
     blocked = []
@@ -127,6 +137,8 @@ def recommendation(db, result, query="", excluded=()):
         pattern = re.compile("|".join(blocked), re.I)
         if related["status"] == "options":
             related["choices"] = [c for c in related["choices"] if not pattern.search(c["name"])]
+            if not related["choices"]:
+                return {"status": "declined"}
         elif pattern.search(related["card"]["name"]):
             return {"status": "declined"}
     if related.get("status") == "options" and enabled(db):
@@ -212,8 +224,10 @@ def _recommendation(db, result, query="", excluded=()):
 
 
 def search(db, query, *, recommendation_query=None, exclude_addon_ids=()):
-    result = search_b(db, query)
-    result["clarification"] = clarification(db, query, result) or upgrade_question(db, result.get("upgrade_product_query", query))
+    requested = product_query(query)
+    result = search_b(db, requested)
+    result["clarification"] = (clarification(db, requested, result)
+                               or upgrade_question(db, result.get("upgrade_product_query", requested)))
     if result.get("upgrade_product_query") and result.get("clarification"):
         for key in ("license_model", "seats"):
             result["clarification"][key] = result["interpretation"].get(key, "")

@@ -8,13 +8,15 @@ from http.server import BaseHTTPRequestHandler,ThreadingHTTPServer
 import json
 from urllib.parse import parse_qs,urlencode,urlsplit
 
-from product_labels import separate_offer
+from product_labels import apply_catalog_labels, separate_offer
 from night_inventory import OUT,open_catalog,target_specs
 from night_policy import IF_ADDON,STATION_EVIDENCE,analyze,comparison,evaluate,norm,segments
-from night_addons import fetch,suggest
+from night_addons import fetch, selection
 from night_ten_fixtures import read
 from night_ten_live import packet as old_packet
 from night_ten_live_v2 import packet as new_packet
+from search_c import product_query
+from web_c import extra_content
 
 E=html.escape
 CSS="""
@@ -96,15 +98,14 @@ def option_card(db,c,query,reply,allow_select,chosen,*,navigate=None):
     return f'''<article data-sku="{c["id"]}"><h3>{E(c["name"])}</h3>{role}{note}
 <p>{money(full["price"])} · SKU {c["id"]}</p><a href="{E(full["url"])}">Карточка Softline</a>{select}</article>'''
 
-def addon_cards(addons):
-    chunks=[]
-    for p in addons:
-        href=p.get("source")
-        source=f' · <a href="{E(href)}">Источник</a>' if href and urlsplit(href).scheme=="https" else ""
-        chunks.append(f'''<article data-addon="{p["id"]}"><h3>{E(p["task"])}</h3><p>{E(p["name"])}</p>
-<p>{E(p["reason"])}</p><p>{money(p["price"])} · SKU {p["id"]}</p>
-<a href="{E(p["url"])}">Карточка Softline</a>{source}</article>''')
-    return "".join(chunks)
+def advisor_addons(db, result, parent_id, heading):
+    def price(card):
+        offer = fetch(db, card["id"])
+        return f'{money(offer["price"])} · SKU {card["id"]}' if offer else ""
+
+    apply_catalog_labels(db, result)
+    return extra_content(result, parent_id, addon_route="/assist", return_route="/assist?result=",
+                         addon_heading=heading, addon_price=price)
 
 def search_form(query):
     return f'''<form class="search" method="get" action="/"><label for="q">Что нужно подобрать?</label>
@@ -116,7 +117,7 @@ def describe(answer):
         return "SKU " + ", ".join(answer["items"])
     return answer["question"] or "Подходящее предложение не подтверждено."
 
-def customer(db,params,*,embedded=False,provider=None):
+def customer(db,params,*,embedded=False,provider=None,trace=None,save_selection=None):
     q=params.get("q","")
     turns=[params[k] for k in ("first","second","reply") if params.get(k)]
     reply=". ".join(turns) or None
@@ -139,19 +140,21 @@ def customer(db,params,*,embedded=False,provider=None):
     form="" if embedded else search_form(q)
     shortcuts="" if embedded else "<nav>"+"".join(f'<a href="{link("/",q=row["query"])}">{E(row["query"])}</a>' for row in target_specs())+"</nav>"
     if not q:return form+shortcuts
-    if not analyze(q).family:
+    requested = product_query(q)
+    refined = product_query(reply) if reply else None
+    if not analyze(requested).family:
         from night_policy import recovered_family_query
-        corrected = recovered_family_query(q)
+        corrected = recovered_family_query(requested)
         if corrected:
             form += f"<p>Исправлена раскладка: {E(corrected)}</p>"
-    model=model_for(q) if not reply else None
-    sides=evaluate(db,q,reply=reply,model=model)
+    model=model_for(requested) if not refined else None
+    sides=evaluate(db,requested,reply=refined or None,model=model)
     model_origin="saved" if model else "local"
-    if (provider and not model and not reply and sides["rules"]["action"]=="ask"
-            and sides["local"]["action"] in {"pick","empty"} and analyze(q).family):
-        model,model_origin=provider(q)
+    if (provider and not sku and not model and not reply and sides["rules"]["action"]=="ask"
+            and sides["local"]["action"] in {"pick","empty"} and analyze(requested).family):
+        model,model_origin=provider(requested)
         if model:
-            sides=evaluate(db,q,model=model)
+            sides=evaluate(db,requested,model=model)
     # Apply DeepSeek only when its proof passes the local check and it resolves
     # the uncertainty left by the simpler rules. The same catalogue filters apply.
     need_model=sides["trace"].get("need_model")
@@ -187,7 +190,10 @@ def customer(db,params,*,embedded=False,provider=None):
                  "В проверенном снимке каталога не нашлось позиции, которая одновременно удовлетворяет указанным условиям.")
         if answer.get("requested_sku"):
             details=f'По артикулу {answer["requested_sku"]} не удалось подтвердить все указанные условия.'
-        summary=f'<section data-decision="empty"{proof_flag}><h2>Подходящее предложение не подтверждено</h2><p>{E(details)}</p></section>'
+        if answer.get("purchase_cancelled"):
+            summary='<section data-decision="empty"><h2>Подбор остановлен</h2><p>Вы отменили покупку.</p></section>'
+        else:
+            summary=f'<section data-decision="empty"{proof_flag}><h2>Подходящее предложение не подтверждено</h2><p>{E(details)}</p></section>'
         if card := answer.get("budget_alternative"):
             ceiling = Decimal(attrs["price_limit"][1])
             delta = Decimal(str(card["price"])) - ceiling
@@ -213,14 +219,19 @@ def customer(db,params,*,embedded=False,provider=None):
             summary += (f'<section data-secondary-offer="{separate_id}"><h2>{E(heading)}</h2>'
                         + offer(secondary[0], True) + '</section>')
         if q in {row["query"] for row in target_specs()} and not reply and not sku and items and len(answer["items"])<4:
-            extra=suggest(db,q,answer,items[0]["id"])
+            extra = selection(db, q, answer, items[0]["id"])
             if extra:
-                summary+=f'<section><h2>В дополнение к {E(items[0]["name"])}</h2>{addon_cards(extra)}</section>'
+                summary += advisor_addons(db, extra, "", f'В дополнение к {items[0]["name"]}')
         if sku and sku in answer["items"]:
-            extras=suggest(db,q+(" "+reply if reply else ""),answer,sku)
-            summary+=f'<section><h2>Дополнения для SKU {sku}</h2>'+(
-                f'<div class="grid">{addon_cards(extras)}</div>' if extras else
-                "<p>К выбранной поставке пока нет проверенных дополнений по указанным условиям.</p>")+"</section>"
+            query = q + (" " + reply if reply else "")
+            chosen = selection(db, query, answer, sku)
+            heading = f"Дополнения для SKU {sku}"
+            if chosen and chosen.get("recommendation", {}).get("status") in {"options", "shown"}:
+                parent_id = save_selection(query, chosen) if save_selection else ""
+                summary += advisor_addons(db, chosen, parent_id, heading)
+            else:
+                summary += (f'<section><h2>{heading}</h2>'
+                            '<p>К выбранной поставке пока нет проверенных дополнений по указанным условиям.</p></section>')
     if answer.get("spelling_prompt") and answer["items"]:
         summary=f'<p>{E(answer["spelling_prompt"])}</p>'+summary
     if answer.get("discovery") and answer["items"]:
@@ -241,6 +252,14 @@ def customer(db,params,*,embedded=False,provider=None):
             mode="Подбор продолжен локально по условиям запроса."
         elif model_origin=="live" and not accepted_model:
             mode="После проверки ответа DeepSeek использован локальный подбор."
+        if trace is not None:
+            origin = "local"
+            if accepted_model:
+                origin = "live" if not need_model and model_origin == "live" else "saved"
+            elif model_origin not in {"local", "saved"}:
+                origin = "fallback"
+            trace.update(source=origin, provider_status=model_origin,
+                         action=answer["action"], items=answer["items"], selected=sku)
         return form+summary+f'<p class="consult-mode">{mode}</p>'
     model_title=f'Распознал вид поставки «{E(ROLE[model["role"]])}».' if model else "В этом подборе использован локальный поиск."
     if need_model:model_title="По описанию задачи определил тему уточнения."

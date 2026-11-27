@@ -11,14 +11,14 @@ from night_inventory import BASE,offers,target_specs
 
 sys.path.insert(0,str(BASE))
 from search_c import search as baseline_search
-from search_b import store_url
+from search_b import normalize_offer_request, store_url
 from decimal import Decimal,InvalidOperation
 
 def norm(text):
     return unicodedata.normalize("NFKC",text).casefold().replace("ё","е").replace("‑","-").replace("–","-").replace("—","-")
 
 ALIAS_TEXT={
-    "I01":r"astra\s*linux|астр[аы]\s*линукс",
+    "I01":r"astra\s*linux|астр[аы]\s*линукс|(?:тех\s*поддерж\w*|сопровожд\w*)\s+(?:для\s+)?(?:astra|астр[аы])\b",
     "I02":r"(?:microsoft\s+|майкрософт\s+)?(?:office|о[ф]+ис)\s+(?:20\d{2}\s+)?(?:home\s*(?:and|&)\s*business|для\s+дома\s+и\s+бизнеса)",
     "I03":r"(?:kaspersky|касперск\w*)\s*(?:small\s*office\s*security|смол\w*\s*офис\w*\s*секьюрити)|\bksos\b",
     "I04":r"(?:крипто[\s-]*про|crypto[\s-]*pro)\s*(?:csp|цсп|ссп)",
@@ -33,6 +33,7 @@ ALIASES={k:re.compile(v) for k,v in ALIAS_TEXT.items()}
 CORRECTION=re.compile(r"\b(?:поправка|передумал[аи]?|в итоге|точнее|уточнение|вместо этого|но решили|но теперь|но в итоге|финально)\b")
 CLAUSE=re.compile(r"[;!?\n]|(?<!\d)\.|\.(?!\d)|,\s*(?=(?:но|а вот|а теперь|зато|передумал))")
 OPEN_ROLE=re.compile(r"пока (?:выбираем|непонятно|не понятно|выясняем|не ясно|не выбрали|не зна(?:ю|ем))|не могу пока сказать|не ясн\w*|не (?:ясно|решили|определились)|выбира(?:ю|ем) между|надо понять|еще не зна(?:ю|ем)")
+CANCEL_PURCHASE = re.compile(r"\b(?:покупк[ауи]|заказ)\s+отменил[аи]?\b|\bотменил[аи]?\s+(?:покупк[ауи]|заказ)\b")
 SUPPLY_NOUN = r"(?:лицензи|дистрибутив|продлени|техподдержк|обновлени)"
 SUPPLY_CHOICE = re.compile(rf"\b({SUPPLY_NOUN})\w*\s+(?:или|либо)\s+(?:нов\w*\s+)?({SUPPLY_NOUN})\w*")
 UNCONFIRMED_RIGHT=re.compile(r"прав[оа]\s+(?:перепродаж\w*|переуступк\w*|сублиценз\w*)|\bсублиценз\w*|регион активации|лицензи\w*\s+для перепродажи|(?:переда\w*|уступи\w*)\s+(?:право(?:\s+использования)?|лицензи\w*)\s+(?:друг\w*|треть\w*|дочерн\w*)")
@@ -55,7 +56,7 @@ IMPLICIT={k:re.compile(v) for k,v in {
     "new":r"впервые|с нуля|никогда не (?:покупа|использо|стави)|раньше не покупа|раньше.{0,30}не защищал|нет (?:своей|действующ\w*|прошл\w*)\s+лицензи|еще ничего не приобретали|не было своей лицензии|лицензи\w* не было|перв\w* (?:закупк|комплект)|первый раз",
     "renew":r"(?:ключ|договор|лицензи\w*|подписк\w*).{0,25}(?:заканчива\w*|истека\w*|подходит к концу)|сохранить (?:действующ|текущ)\w*\s+(?:ключ|лицензи\w*)|продолжить пользоваться|кончается срок|еще год для действующ\w*\s+(?:ключ\w*|лицензи\w*)",
     "upgrade":r"перейти на эту версию|до (?:седьм\w*|нов\w*|текущ\w*)\s+(?:версии|релиза)|используем устаревш",
-    "addon":r"еще (?:один|одна|одно|одну|\d+)\s+(?:одновременн\w*\s+)?(?:подключ\w*|соединен\w*|сеанс\w*|сесси\w*|ip|управляем\w*)|расширить.{0,20}(?:тариф|подключ\w*|лицензи\w*)",
+    "addon":r"еще (?:один|одна|одно|одну|\d+)\s+(?:одновременн\w*\s+)?(?:подключ\w*|соединен\w*|сеанс\w*|сесси\w*|ip|управляем\w*)|расширить.{0,20}(?:тариф|подключ\w*|лицензи\w*)|\bбольше\s+(?:подключени\w*|одновременн\w*\s+сеанс\w*)",
 }.items()}
 PRIORITY=("renew_support","addon","media","cross","upgrade","renew","support","subscription","new")
 VARIANTS={
@@ -113,10 +114,10 @@ KSOS_SEATS=re.compile(rf"(?<![\w.])({NUM})\s+мест(?:а|о)?\b")
 DUR=re.compile(rf"\b(?:на\s+)?({NUM})\s+(год\w*|лет|мес\w*)\b|\bна\s+(год|месяц)\b")
 IF_ADDON=re.compile(r"additional concurrent|custom namespace|additional managed|remote workers")
 IF_SUBSCRIPTION=re.compile(r"подписк\w*|subscription")
-LIMIT=re.compile(r"(?P<op>строго дешевле|дешевле|меньше|ниже|строго дороже|дороже|не выше|не дороже|не должн\w* превышать|не более|не больше|не менее|не ниже|в пределах|уложи\w*\s+(?:только\s+)?в|бюджет(?: до)?|(?:готовы?|готова|готов) (?:выделить|потратить)|можем (?:выделить|потратить)|максимум|потолок|порог|верхний предел(?: цены)?(?: одной позиции)?|не могу заплатить больше|выше|больше|до|от)\s+(?P<n>[0-9][0-9 ]*(?:[.,]\d{1,2})?)\s*(?P<currency>тыс\.?\s*(?:руб\w*|₽)?|руб\w*|₽)")
+LIMIT=re.compile(r"(?P<op>строго дешевле|дешевле|меньше|ниже|строго дороже|дороже|не выше|не дороже|не должн\w* превышать|не более|не больше|не менее|не ниже|в пределах|уложи\w*\s+(?:только\s+)?в|бюджет(?: до)?|(?:готовы?|готова|готов) (?:выделить|потратить)|можем (?:выделить|потратить)|максимум|потолок|порог|верхний предел(?: цены)?(?: одной позиции)?|не могу заплатить больше|выше|больше|до|от)\s+(?P<n>[0-9][0-9 ]*(?:[.,]\d{1,2})?|"+NUM+r")\s*(?P<currency>тыс\.?\s*(?:руб\w*|₽)?|руб\w*|₽)")
 LIMIT_OP={"строго дешевле":"lt","дешевле":"lt","меньше":"lt","ниже":"lt","строго дороже":"gt","дороже":"gt",
           "не ниже":"ge","не менее":"ge","от":"ge","выше":"gt","больше":"gt"}
-POST_LIMIT=re.compile(r"(?P<n>[0-9][0-9 ]*(?:[.,]\d{1,2})?)\s*(?P<currency>тыс\.?\s*(?:руб\w*|₽)?|руб\w*|₽)\s*(?:(?:это\s+)?(?:максимум|потолок|предел)|не больше)\b")
+POST_LIMIT=re.compile(r"(?P<n>[0-9][0-9 ]*(?:[.,]\d{1,2})?|"+NUM+r")\s*(?P<currency>тыс\.?\s*(?:руб\w*|₽)?|руб\w*|₽)\s*(?:(?:это\s+)?(?:максимум|потолок|предел)|не больше)\b")
 DENY_PRICE=re.compile(r"\s*(?:(?:за\s+(?:позици\w*|единиц\w*|лицензи\w*)|никакие(?:\s+варианты)?|предложения)\s+)?(?:платить нельзя|(?:платить\s+)?не\s+(?:бер\w*|покупа\w*|заплати\w*|платим|рассматрива\w*|будем))")
 DENY_QUANTITY=re.compile(r"^\s+(?:(?:покупа\w*|брать|использова\w*|оформля\w*)\s+)?(?:нельзя|не (?:покупа\w*|бер\w*|подходит)|исключен\w*)\b")
 APPROVED_DEFAULTS={"I01":"new","I02":"new","I03":"new","I04":"base","I05":"base","I06":"new","I07":"new","I08":"base","I09":"renew","I10":"subscription"}
@@ -236,7 +237,8 @@ def price_limit(text):
         op="le"
     else:
         return None
-    amount=Decimal(match["n"].replace(" ","").replace(",","."))
+    raw = match["n"].replace(" ", "").replace(",", ".")
+    amount = Decimal(WORD_NUM[raw] if raw in WORD_NUM else raw)
     if match["currency"].startswith("тыс"):
         amount*=1000
     return (op,str(amount))
@@ -292,6 +294,8 @@ def attributes(code,parts,start,role):
             values["perpetual"]=True
         if code=="I04" and matches(re.compile(r"\busb\b|флеш\w*"),p):
             values["media_form"]="usb"
+        if code=="I04" and re.search(r"\bбез\s+(?:ру)?токен\w*", p):
+            values["no_token"] = True
         if re.search(r"\bбез\s+(?:техподдерж\w*|сопровожд\w*|техническ\w* поддерж\w*)",p):
             values["no_support"]=True
         if code=="I02":
@@ -432,6 +436,8 @@ def verified(c,reading,supply):
     if vals.get("unconfirmed_total"):return False
     if vals.get("media_form")=="usb" and not re.search(r"\busb\b|флеш\w*",title):return False
     if vals.get("astra_target") and not re.search(r"для (?:astra linux|астра линукс)",title):
+        return False
+    if vals.get("no_token") and re.search(r"рутокен|usb[- ]?токен", title):
         return False
     if language:=vals.get("language"):
         evidence=" ".join(norm(v) for v in c["params"].get("Язык интерфейса",()))
@@ -635,7 +641,13 @@ def needs_for(text,*,expand=False,use_cache=False,proposal=None):
 
 
 def evaluate(db,query,*,reply=None,model=None,initial=None,need_proposal=None):
+    query = normalize_offer_request(query)
     original_query=query
+    latest = segments(reply) if reply else []
+    if latest and matches(CANCEL_PURCHASE, latest[-1]):
+        decision = result("empty", analyze(query))
+        decision["purchase_cancelled"] = True
+        return dict(prior=decision,rules=decision,hybrid=decision,local=decision,trace={})
     from fragment_search import candidates
     from shop_search import index
     probe=query+(" :: "+reply if reply else "")
@@ -660,6 +672,8 @@ def evaluate(db,query,*,reply=None,model=None,initial=None,need_proposal=None):
             return dict(prior=preserved,rules=preserved,hybrid=preserved,local=preserved,trace={})
     raw=initial if initial is not None else (baseline_search(db,query) if analyze(query).family else improve(db,query,baseline_search))
     prior,_=baseline(db,query,raw)
+    if not reply and raw["interpretation"]["mode"]=="catalog_title" and raw["results"]:
+        return dict(prior=prior,rules=prior,hybrid=prior,local=prior,trace={})
     if raw["interpretation"]["mode"]=="exact_id":
         from sku_request import qualified_sku
         decision=qualified_sku(db,original_query+(". "+reply if reply else ""),raw)

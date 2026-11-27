@@ -116,7 +116,7 @@ def count_value(match):
 
 VERSION_LABEL = re.compile(r"(?<!\w)(?:версии|версия|version|v)\s*(?=\d+\.\d)")
 NUMBER = re.compile(r"(?<![\w.])\d{6,}(?!\w|\.\d)")
-EXPLICIT_ID = re.compile(r"(?:\b(?:sku|id|артикул)\b(?:\s*[:№#]\s*|\s+)([\w-]+)|[#№]\s*(\d+))", re.IGNORECASE)
+EXPLICIT_ID = re.compile(r"(?:\b(?:sku|id|артикул(?:у|а|ом|е)?)\b(?:\s*[:№#]\s*|\s+)([\w-]+)|[#№]\s*(\d+))", re.IGNORECASE)
 # Only grammatical words and request framing can be discarded after parsing.
 FILLER = {
     "для", "на", "от", "и", "мне", "нужна", "нужен", "нужно", "найди", "купить",
@@ -711,6 +711,9 @@ def directed_upgrade(db, query, upgrade, *, cross_grade=False, license_model="",
 
 
 def search(db, query):
+    query = normalize_offer_request(query)
+    if not EXPLICIT_ID.match(query) and (literal := literal_title(db, query)):
+        return literal
     package = upgrade_search.package_request(query)
     if package:
         clean, model, seats, invalid = package
@@ -1200,6 +1203,38 @@ REQUEST_PREFIX = re.compile(
     r"^(?:пожалуйста[, ]+)?(?:покажи(?:те)?|найди(?:те)?|подбери(?:те)?|купить|ищу|"
     r"(?:мне )?нуж(?:ен|на|но|ны))\s+(?:мне\s+)?(?:пожалуйста[, ]+)?", re.I
 )
+OFFER_REQUEST_PREFIX = re.compile(
+    r"^(?:пожалуйста[, ]+)?(?:покаж(?:и|ите)|найд(?:и|ите)|подбер(?:и|ите)|ищу)\s+"
+    r"(?:мне\s+)?(?:(?:предложение|товар|позицию|карточку)\s+)?(?:по\s+)?"
+    r"(?=(?:артикул(?:у|а)?|sku|id)\b\s*[:№#]?\s*\d+\b)", re.I,
+)
+
+
+def normalize_offer_request(query):
+    return OFFER_REQUEST_PREFIX.sub("", query.strip())
+
+
+def literal_title(db, query):
+    """Resolve the full stored label before interpreting it as buying instructions."""
+    label = normalize(REQUEST_PREFIX.sub("", query.strip()).strip())
+    parts = title_parts(label)
+    if not 2 <= len(parts) <= 64 or not any(word.isalpha() for word in parts):
+        return None
+    cards = []
+    for sku, _, title, url in title_candidates(db, parts):
+        if normalize(title or "").strip() != label or not store_url(url):
+            continue
+        row = db.execute(OFFER + " WHERE id=?", (sku,)).fetchone()
+        card, _ = verify(row, interpret("", sku))
+        if card:
+            cards.append(card)
+    if not cards:
+        return None
+    intent = {**interpret(""), "mode": "catalog_title", "target": label}
+    result = {"interpretation": intent, "candidate_count": 0}
+    update_cards(result, cards)
+    result["choose_offer"] = len(cards) > 1
+    return result
 
 
 def search_text(db, query):

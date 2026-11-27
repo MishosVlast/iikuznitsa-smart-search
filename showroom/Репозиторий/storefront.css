@@ -46,7 +46,9 @@ small,.sku { font-size:13px; color:var(--muted) }
 .shop { background:var(--wine); color:white; text-decoration:none }
 summary { padding:6px 0 }
 .addon-variant i { display:inline-block; width:12px; height:12px; border-radius:50%; border:1px solid var(--line); margin-right:5px }
+.variant-model { display:none }
 @media(max-width:700px) {
+ .variant-model { display:block; font-size:14px; margin:4px 0 }
  .wrap { width:calc(100% - 32px) }
  .bar { flex-wrap:wrap; padding-block:14px; gap:8px 16px; min-height:60px }
  .demo { max-width:none }
