@@ -21,13 +21,14 @@ from night_demo import advisor_addons, customer, option_card
 from night_inventory import target_specs
 from night_policy import analyze, literal_needs, needs_for, norm, plain_family_query, price_limit
 from showroom_provider import ShowroomProvider
+from advisor_dialog import DIALOG_SCHEMA, read_dialog, start_dialog
 
 EXAMPLES = {
     "access": ("Удалённый доступ", "Ищем программу для доступа к рабочим компьютерам"),
     "renewal": ("Продление антивируса", "Kaspersky Small Office Security, 5 компьютеров, на год. Продолжить пользоваться, текущий ключ скоро кончается."),
     "office": ("Office в пределах бюджета", "Office для дома и бизнеса 2024 до 35000 рублей"),
 }
-LIMITS = {"q": 1000, "first": 400, "second": 400, "reply": 400, "sku": 32}
+LIMITS = {"q": 1000, "first": 400, "second": 400, "reply": 400, "sku": 32, "dialog": 32}
 ADVISOR_SCHEMA = """
 CREATE TABLE IF NOT EXISTS advisor_events (
     event_id INTEGER PRIMARY KEY,
@@ -42,7 +43,7 @@ CREATE TABLE IF NOT EXISTS advisor_events (
 
 
 def advisor_page(params, catalog_uri, message="", *, provider=None, trace=None,
-                 save_selection=None, stored=None):
+                 save_selection=None, save_dialog=None, stored=None):
     query = params.get("q", "")
     answer = ""
     if query and not message:
@@ -58,7 +59,7 @@ def advisor_page(params, catalog_uri, message="", *, provider=None, trace=None,
                     answer += '<p>К выбранному товару пока нет проверенных дополнений.</p>'
             else:
                 answer = customer(catalog, params, embedded=True, provider=provider, trace=trace,
-                                  save_selection=save_selection)
+                                  save_selection=save_selection, save_dialog=save_dialog)
     question = (f'<form method="post" action="/assist" class="advisor-search"><label for="task">Что нужно подобрать?</label>'
                 f'<textarea id="task" name="q" required maxlength="1000" rows="2" '
                 f'placeholder="Например, нужен удалённый доступ для сотрудников">{escape(query)}</textarea>'
@@ -73,8 +74,13 @@ def advisor_page(params, catalog_uri, message="", *, provider=None, trace=None,
     if not query:
         links = "".join(f'<a href="/assist?example={key}">{escape(label)}</a>' for key,(label,_) in EXAMPLES.items())
         examples = f'<nav class="advisor-examples" aria-label="Примеры задач">{links}</nav>'
-    replies = [params[k] for k in ("first","second","reply") if k in params]
-    history = (f'<p class="consult-history">Ваше уточнение · {escape(" · ".join(replies))}</p>' if replies else "")
+    replies = params.get("turns", [params[k] for k in ("first", "second", "reply") if params.get(k)])
+    history = ""
+    if replies:
+        history += f'<p class="consult-history">Ваше уточнение · {escape(replies[-1])}</p>'
+    if len(replies) > 1:
+        previous = "".join(f"<li>{escape(text)}</li>" for text in replies[:-1])
+        history += f'<details class="consult-history"><summary>Предыдущие уточнения</summary><ol>{previous}</ol></details>'
     content = (f'<div class="advisor"><a href="/">← Поиск по каталогу</a><h1>Помощник по подбору</h1>'
                f'<p class="snapshot">Демонстрационный каталог · цены по снимку на 25 ноября 2026</p>{question}{examples}'
                f'{history}{answer}</div>')
@@ -166,7 +172,8 @@ class LocalHandler(StorefrontHandler):
         trace = {}
         try:
             body = advisor_page(params, self.server.catalog_uri, provider=self.provider, trace=trace,
-                                save_selection=self.save_advisor_selection, stored=stored)
+                                save_selection=self.save_advisor_selection,
+                                save_dialog=partial(start_dialog, self.server.journal), stored=stored)
             status = 200
         except (OSError, ValueError, LookupError, sqlite3.Error) as exc:
             logging.warning("Local advisor unavailable (%s)", type(exc).__name__)
@@ -238,6 +245,21 @@ class LocalHandler(StorefrontHandler):
         if any(k not in LIMITS or len(v)!=1 or len(v[0])>LIMITS[k] for k,v in raw.items()):
             return self.send_error(400)
         params = {k:v[0].strip() for k,v in raw.items()}
+        if "dialog" in params:
+            if (set(params) not in ({"dialog", "reply"}, {"dialog", "sku"})
+                    or not REQUEST_ID.fullmatch(params["dialog"])
+                    or ("reply" in params and not params["reply"])
+                    or ("sku" in params and not params["sku"].isdecimal())):
+                return self.send_error(400)
+            try:
+                context = read_dialog(self.server.journal, params["dialog"], params.get("reply"))
+            except sqlite3.Error:
+                return self.send_error(503)
+            if context is None:
+                return self.send_error(404)
+            if "sku" in params:
+                context["sku"] = params["sku"]
+            return self.advisor(context)
         if not params.get("q") or ("sku" in params and not params["sku"].isdecimal()):
             return self.send_error(400)
         self.advisor(params)
@@ -248,4 +270,4 @@ if __name__ == "__main__":
     if limit:
         folder = Path(__file__).resolve().parents[1] / "_данные/витрина-softline/model-usage"
         LocalHandler.provider = ShowroomProvider(folder, limit)
-    main(LocalHandler,(CHOICES_SCHEMA,SELECTION_SCHEMA,UPGRADE_SCHEMA,ADVISOR_SCHEMA),__doc__)
+    main(LocalHandler,(CHOICES_SCHEMA,SELECTION_SCHEMA,UPGRADE_SCHEMA,ADVISOR_SCHEMA,DIALOG_SCHEMA),__doc__)

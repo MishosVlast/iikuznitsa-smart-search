@@ -117,9 +117,20 @@ def describe(answer):
         return "SKU " + ", ".join(answer["items"])
     return answer["question"] or "Подходящее предложение не подтверждено."
 
-def customer(db,params,*,embedded=False,provider=None,trace=None,save_selection=None):
+def customer(db,params,*,embedded=False,provider=None,trace=None,save_selection=None,save_dialog=None):
     q=params.get("q","")
-    turns=[params[k] for k in ("first","second","reply") if params.get(k)]
+    turns = params.get("turns", [params[k] for k in ("first", "second", "reply") if params.get(k)])
+    cursor = params.get("dialog")
+
+    def dialog_fields():
+        nonlocal cursor
+        if save_dialog and not cursor:
+            cursor = save_dialog(q, turns)
+        if cursor:
+            return {"dialog": cursor}
+        fields = {"q": q}
+        fields.update(zip(("first", "second"), turns))
+        return fields
     reply=". ".join(turns) or None
     if len(turns)>1:
         from fragment_search import candidates
@@ -129,8 +140,11 @@ def customer(db,params,*,embedded=False,provider=None,trace=None,save_selection=
     def navigate(label, **fields):
         if not embedded:
             return f'<a href="{link("/", **fields)}">{E(label)}</a>'
-        if "sku" in fields:
-            fields.update({k:params[k] for k in ("first","second","reply") if params.get(k)})
+        if "sku" in fields and (turns or cursor):
+            fields = {"sku": fields["sku"], **dialog_fields()}
+            if not cursor and turns:
+                fields["reply"] = turns[-1]
+                fields.update(zip(("first", "second"), turns[:-1]))
         inputs="".join(f'<input type="hidden" name="{key}" value="{E(value)}">' for key,value in fields.items())
         return f'<form class="consult-choice" action="/assist" method="post">{inputs}<button>{E(label)}</button></form>'
 
@@ -174,7 +188,7 @@ def customer(db,params,*,embedded=False,provider=None,trace=None,save_selection=
             if {k for k,_ in contrasted}=={"I02","I10"}:
                 facts="<p>Office 2024 оформляется бессрочно на один ПК. Microsoft 365 Family действует год и рассчитан на шесть пользователей.</p>"
             summary+=facts+"<div class=\"grid\">"+"".join(offer(card) for _,card in contrasted)+"</div>"
-        if len(turns) >= 3:
+        if not save_dialog and len(turns) >= 3:
             summary += "<p>Продолжить подбор можно новым запросом. Укажите в нём действующие условия.</p>"
         summary+="</section>"
     elif answer["action"]=="empty":
@@ -228,12 +242,14 @@ def customer(db,params,*,embedded=False,provider=None,trace=None,save_selection=
             else:
                 summary += (f'<section><h2>{heading}</h2>'
                             '<p>К выбранной поставке пока нет проверенных дополнений по указанным условиям.</p></section>')
-    if len(turns) < 3 and not sku and (answer["action"] == "ask" or answer.get("needs_dialogue")):
+    can_reply = bool(save_dialog) or (len(turns) < 3 and not sku)
+    can_revise = answer.get("needs_dialogue") or (save_dialog and (answer["family"] or cursor))
+    if can_reply and not answer.get("purchase_cancelled") and (answer["action"] == "ask" or can_revise):
         hidden = "".join(f'<input type="hidden" name="{key}" value="{E(value)}">'
-                         for key,value in zip(("first", "second"), turns))
+                         for key,value in dialog_fields().items())
         method, action = ("post", "/assist") if embedded else ("get", "/")
         label, button = ("Ваш ответ", "Уточнить") if answer["action"] == "ask" else ("Изменить условия", "Обновить подбор")
-        summary += f'''<form class="consult-reply" method="{method}" action="{action}"><input type="hidden" name="q" value="{E(q)}">{hidden}
+        summary += f'''<form class="consult-reply" method="{method}" action="{action}">{hidden}
 <label for="reply">{label}</label><input id="reply" name="reply" maxlength="400" required><button>{button}</button></form>'''
     if answer.get("spelling_prompt") and answer["items"]:
         summary=f'<p>{E(answer["spelling_prompt"])}</p>'+summary
