@@ -117,10 +117,11 @@ KSOS_SEATS=re.compile(rf"(?<![\w.])({NUM})\s+мест(?:а|о)?\b")
 DUR=re.compile(rf"\b(?:на\s+)?({NUM})\s+(год\w*|лет|мес\w*)\b|\bна\s+(год|месяц)\b")
 IF_ADDON=re.compile(r"additional concurrent|custom namespace|additional managed|remote workers")
 IF_SUBSCRIPTION=re.compile(r"подписк\w*|subscription")
-LIMIT=re.compile(r"(?P<op>строго дешевле|дешевле|меньше|ниже|строго дороже|дороже|не выше|не дороже|не должн\w* превышать|не более|не больше|не менее|не ниже|в пределах|уложи\w*\s+(?:только\s+)?в|бюджет(?: до)?|(?:готовы?|готова|готов) (?:выделить|потратить)|можем (?:выделить|потратить)|максимум|потолок|порог|нижний предел(?: цены)?|(?:верхний )?предел(?: цены)?(?: одной позиции)?|не могу заплатить больше|выше|больше|до|от)(?:\s*[:—–-]\s*|\s+)(?P<n>[0-9][0-9 ]*(?:[.,]\d{1,2})?|"+NUM+r")\s*(?P<currency>тыс\.?\s*(?:руб\w*|₽)?|руб\w*|₽)")
+PRICE_CURRENCY = r"(?:тысяч\w*|тыс\.?)(?:\s*(?:руб\w*|₽))?|руб\w*|₽|[кk](?!\w)"
+LIMIT=re.compile(r"(?P<op>строго дешевле|дешевле|меньше|ниже|строго дороже|дороже|не выше|не дороже|не должн\w* превышать|не более|не больше|не менее|не ниже|в пределах|уложи\w*\s+(?:только\s+)?в|бюджет(?: до)?|(?:готовы?|готова|готов) (?:выделить|потратить)|можем (?:выделить|потратить)|максимум|потолок|порог|нижний предел(?: цены)?|(?:верхний )?предел(?: цены)?(?: одной позиции)?|не могу заплатить больше|выше|больше|до|от)(?:\s*[:—–-]\s*|\s+)(?P<n>[0-9][0-9 ]*(?:[.,]\d{1,2})?|"+NUM+r")\s*(?P<currency>"+PRICE_CURRENCY+r")")
 LIMIT_OP={"нижний предел":"ge","нижний предел цены":"ge","строго дешевле":"lt","дешевле":"lt","меньше":"lt","ниже":"lt","строго дороже":"gt","дороже":"gt",
           "не ниже":"ge","не менее":"ge","от":"ge","выше":"gt","больше":"gt"}
-POST_LIMIT=re.compile(r"(?P<n>[0-9][0-9 ]*(?:[.,]\d{1,2})?|"+NUM+r")\s*(?P<currency>тыс\.?\s*(?:руб\w*|₽)?|руб\w*|₽)\s*(?:(?:это\s+)?(?:максимум|потолок|предел)|не больше)\b")
+POST_LIMIT=re.compile(r"(?P<n>[0-9][0-9 ]*(?:[.,]\d{1,2})?|"+NUM+r")\s*(?P<currency>"+PRICE_CURRENCY+r")\s*(?:(?:это\s+)?(?:максимум|потолок|предел)|не больше)\b")
 DENY_PRICE=re.compile(r"\s*(?:(?:за\s+(?:позици\w*|единиц\w*|лицензи\w*)|никакие(?:\s+варианты)?|предложения)\s+)?(?:платить нельзя|(?:платить\s+)?не\s+(?:бер\w*|покупа\w*|заплати\w*|платим|рассматрива\w*|будем))")
 DENY_QUANTITY=re.compile(r"^\s+(?:(?:покупа\w*|брать|использова\w*|оформля\w*)\s+)?(?:нельзя|не (?:покупа\w*|бер\w*|подходит)|исключен\w*)\b")
 APPROVED_DEFAULTS={"I01":"new","I02":"new","I03":"new","I04":"base","I05":"base","I06":"new","I07":"new","I08":"base","I09":"renew","I10":"subscription"}
@@ -146,8 +147,14 @@ PRODUCT_NAMES = (
     "astra linux", "астра линукс", "microsoft office", "kaspersky small office security",
     "крипто про csp", "крипто про цсп", "anydesk", "кибер бэкап", "сканер вс",
     "мтс линк", "max patrol", "макс патрол", "microsoft 365",
-    "microsoft office для дома и бизнеса", "office для дома и бизнеса",
+    "microsoft office для дома и бизнеса", "office для дома и бизнеса", "офис для дома и бизнеса",
+    "энидеск", "анидеск", "кибер бекап",
 )
+_CANONICAL_NAMES = {
+    "кибер бекап": "кибер бэкап",
+    "энидеск": "anydesk",
+    "анидеск": "anydesk",
+}
 _NAME_TOKENS = sorted((name.split() for name in PRODUCT_NAMES), key=len, reverse=True)
 _NAME_WORD = re.compile(r"[^\W_]+", re.UNICODE)
 _VISUAL = str.maketrans("асеорхуктм", "aceopxyktm")
@@ -202,13 +209,15 @@ def buyer_query(query):
             if all(name_token_matches(w,n,anchored) for w,n in zip(words,name)):
                 matched.append(name)
         if matched:
-            best = [name for name in matched if len(name) == len(matched[0])]
-            if len(best) == 1:
-                name = best[0]
-                a,b = tokens[pos].start(),tokens[pos+len(name)-1].end()
-                if text[a:b].casefold() != " ".join(name):
-                    edits.append((a,b," ".join(name)))
-                pos += len(name)
+            width = len(matched[0])
+            best = {" ".join(name) for name in matched if len(name) == width}
+            canonical = {_CANONICAL_NAMES.get(name, name) for name in best}
+            if len(canonical) == 1:
+                name, = canonical
+                a,b = tokens[pos].start(),tokens[pos+width-1].end()
+                if text[a:b].casefold() != name:
+                    edits.append((a,b,name))
+                pos += width
                 continue
         pos += 1
     for a,b,name in reversed(edits):
@@ -370,7 +379,7 @@ def variant_for(code,parts,start):
 
 PRICE_RANGE = re.compile(
     r"\bот\s+(?P<low>\d+(?: \d{3})*(?:[.,]\d{1,2})?)\s+до\s+"
-    r"(?P<high>\d+(?: \d{3})*(?:[.,]\d{1,2})?)\s*(?P<unit>тыс\.?\s*(?:руб\w*|₽)?|руб\w*|₽)"
+    rf"(?P<high>\d+(?: \d{{3}})*(?:[.,]\d{{1,2}})?)\s*(?P<unit>{PRICE_CURRENCY})"
 )
 
 
@@ -400,7 +409,7 @@ def price_limit(text):
         return None
     raw = match["n"].replace(" ", "").replace(",", ".")
     amount = Decimal(WORD_NUM[raw] if raw in WORD_NUM else raw)
-    if match["currency"].startswith("тыс"):
+    if match["currency"].startswith("тыс") or match["currency"] in {"к", "k"}:
         amount*=1000
     return (op,str(amount))
 
@@ -422,7 +431,13 @@ def attributes(code,parts,start,role):
         if code=="I07":
             change=re.search(r"(?:с версии|с версии сканер-вс|у нас)\s*(5|пят\w*)\b.{0,36}(?:до|на)\s*(7|седьм\w*)",p)
             if change:values["upgrade_path"]=(5,7)
-            elif re.search(r"сканер[\s-]*вс\s*7\b",p):values["scanner_version"]=7
+            else:
+                release = re.search(r"\bверси(?:я|и|ю)\s*(\d+(?:[.,]\d+)?)\b", p)
+                if not release:
+                    release = re.search(
+                        r"сканер[\s-]*вс\s*(\d+(?:[.,]\d+)?)\b(?![.,]\d|\s+(?:актив|ip|узл))", p)
+                if release:
+                    values["scanner_version"] = release[1].replace(",", ".")
         if code=="I02" and (years:=re.findall(r"\b20\d{2}\b",p)):values["year"]=years[-1]
         if code in ("I01","I04","I06"):
             if re.search(r"(?:физическ\w+\s+сервер\w*|\bсервер\w*\s+поставк|для сервера|на сервер|\bсервер\w*\b)",p):
@@ -513,6 +528,27 @@ def tariff_layout(text):
     return re.sub(r"\b[а-яё]+\b",change,text,flags=re.I)
 
 
+TARIFF_SPELLINGS = {
+    "I05": ("solo", "соло", "standard", "стандарт", "advanced"),
+    "I08": ("standard", "стандарт", "optimum", "оптимум"),
+}
+
+
+def repair_tariff(text, family):
+    labels = TARIFF_SPELLINGS.get(family)
+    if not labels:
+        return text
+
+    def replace_token(match):
+        word = match[0].casefold()
+        if word in labels:
+            return word
+        choices = [label for label in labels if name_token_matches(word, label, anchored=True)]
+        return choices[0] if len(choices) == 1 else match[0]
+
+    return _NAME_WORD.sub(replace_token, text)
+
+
 def analyze(query,reply=None):
     query=tariff_layout(query)
     # An intervening refusal of a subscription still identifies the Office edition.
@@ -545,8 +581,8 @@ def analyze(query,reply=None):
         # A reply names the one product under comparison. It starts a scoped
         # reading without attaching the other product's conditions to it.
         return analyze(reply)
-    initial=segments(query)
-    raw=initial+(segments(reply) if reply else [])
+    initial = segments(repair_tariff(query, family))
+    raw = initial + (segments(repair_tariff(reply, family)) if reply else [])
     end,parts=marker_chunks(raw)
     if reply:end=max(end,len(initial))
     strong=roles(parts,family,end,True)
@@ -694,7 +730,10 @@ def verified(c,reading,supply):
     if family=="I07":
         if vals.get("upgrade_path")==(5,7) and not re.search(r"обновление до 7-й.*с версии сканер-вс 5",title):
             return False
-        if vals.get("scanner_version") and not re.search(r"сканер[\s-]*вс\s*7\b|7-й верси",title):return False
+        if version := vals.get("scanner_version"):
+            exact = re.escape(version)
+            if not re.search(rf"сканер[\s-]*вс\s*{exact}\b(?![.,]\d)|\b{exact}-й верси", title):
+                return False
         requested=" ".join(reading.parts)
         if supply in ("new","renew") and re.search(r"инспектор|в комплекте",title) and not re.search(r"инспектор|комплект",requested):
             return False
@@ -1024,6 +1063,10 @@ def discovery_choice(axis, query, clauses):
     return None, transcript, None
 
 
+def recover_unrecognized_name(query):
+    return recovered_family_query(query) or spoken_name(query)
+
+
 def evaluate(db,query,*,reply=None,model=None,initial=None,need_proposal=None):
     query = buyer_query(normalize_offer_request(query))
     if unrelated_short_name(query) and not reply:
@@ -1052,7 +1095,7 @@ def evaluate(db,query,*,reply=None,model=None,initial=None,need_proposal=None):
                 decision["question"]=raw["fragment_question"]
             return dict(prior=decision,rules=decision,hybrid=decision,local=decision,trace={})
     if not analyze(query).family:
-        query = recovered_family_query(query) or spoken_name(query)
+        query = recover_unrecognized_name(query)
     if not reply and original_query!=query and initial is None and known_heading(db,original_query):
         literal=baseline_search(db,original_query)
         if is_catalog_title(original_query,literal["results"]):

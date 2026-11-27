@@ -19,7 +19,7 @@ from search_b import EXPLICIT_ID
 from search_c import search
 from night_demo import advisor_addons, customer, option_card
 from night_inventory import target_specs
-from night_policy import buyer_query, unrelated_short_name, analyze, literal_needs, needs_for, norm, plain_family_query, price_limit
+from night_policy import buyer_query, unrelated_short_name, analyze, literal_needs, needs_for, norm, plain_family_query, price_limit, recover_unrecognized_name
 from showroom_provider import ShowroomProvider
 from advisor_dialog import DIALOG_SCHEMA, DialogLimit, read_dialog, start_dialog
 
@@ -152,12 +152,19 @@ class LocalHandler(StorefrontHandler):
         if unrelated_short_name(corrected):
             return self.advisor({"q": query})
         reading = analyze(corrected)
+        if not reading.family:
+            recovered = recover_unrecognized_name(corrected)
+            if recovered != corrected:
+                reading = analyze(recovered)
+                if reading.family and reading.explicit_original:
+                    return self.advisor({"q": query})
         if not reading.explicit_original:
             if reading.family:
                 needs_advice = bool(reading.role or reading.ask or reading.variant or reading.attrs.get("platform")
                                     or reading.attrs.get("price_limit")
                                     or reading.attrs.get("comparison") or reading.attrs.get("operating_system")
-                                    or reading.attrs.get("no_token"))
+                                    or reading.attrs.get("no_token") or reading.attrs.get("version")
+                                    or reading.attrs.get("year") or reading.attrs.get("scanner_version"))
             else:
                 needs_advice = bool(literal_needs(norm(query)) or needs_for(norm(query), expand=True, use_cache=True))
             if needs_advice:
