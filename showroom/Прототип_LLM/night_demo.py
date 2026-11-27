@@ -170,7 +170,8 @@ def customer(db,params,*,embedded=False,provider=None,trace=None,save_selection=
         if corrected:
             form += f"<p>Исправлена раскладка: {E(corrected)}</p>"
     model=model_for(requested) if not refined else None
-    sides=evaluate(db,requested,reply=refined or None,model=model)
+    replies = tuple(product_query(turn) for turn in turns)
+    sides=evaluate(db,requested,reply=refined or None,replies=replies,model=model)
     model_origin="saved" if model else "local"
     if (provider and not sku and not model and not reply and sides["rules"]["action"]=="ask"
             and sides["local"]["action"] in {"pick","empty"} and analyze(requested).family):

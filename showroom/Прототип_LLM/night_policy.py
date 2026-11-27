@@ -118,7 +118,7 @@ DUR=re.compile(rf"\b(?:на\s+)?({NUM})\s+(год\w*|лет|мес\w*)\b|\bна\
 IF_ADDON=re.compile(r"additional concurrent|custom namespace|additional managed|remote workers")
 IF_SUBSCRIPTION=re.compile(r"подписк\w*|subscription")
 PRICE_CURRENCY = r"(?:тысяч\w*|тыс\.?)(?:\s*(?:руб\w*|₽))?|руб\w*|₽|[кk](?!\w)"
-LIMIT=re.compile(r"(?P<op>строго дешевле|дешевле|меньше|ниже|строго дороже|дороже|не выше|не дороже|не должн\w* превышать|не более|не больше|не менее|не ниже|в пределах|уложи\w*\s+(?:только\s+)?в|бюджет(?: до)?|(?:готовы?|готова|готов) (?:выделить|потратить)|можем (?:выделить|потратить)|максимум|потолок|порог|нижний предел(?: цены)?|(?:верхний )?предел(?: цены)?(?: одной позиции)?|не могу заплатить больше|выше|больше|до|от)(?:\s*[:—–-]\s*|\s+)(?P<n>[0-9][0-9 ]*(?:[.,]\d{1,2})?|"+NUM+r")\s*(?P<currency>"+PRICE_CURRENCY+r")")
+LIMIT=re.compile(r"(?P<op>строго дешевле|дешевле|меньше|ниже|строго дороже|дороже|не выше|не дороже|не должн\w* превышать|не более|не больше|не менее|не ниже|в пределах|уложи\w*\s+(?:только\s+)?в|(?:бюджет|лимит)(?: (?:теперь|сейчас))?(?: до)?|(?:готовы?|готова|готов) (?:выделить|потратить)|можем (?:выделить|потратить)|максимум|потолок|порог|нижний предел(?: цены)?|(?:верхний )?предел(?: цены)?(?: одной позиции)?|не могу заплатить больше|выше|больше|до|от)(?:\s*[:—–-]\s*|\s+)(?P<n>[0-9][0-9 ]*(?:[.,]\d{1,2})?|"+NUM+r")\s*(?P<currency>"+PRICE_CURRENCY+r")")
 LIMIT_OP={"нижний предел":"ge","нижний предел цены":"ge","строго дешевле":"lt","дешевле":"lt","меньше":"lt","ниже":"lt","строго дороже":"gt","дороже":"gt",
           "не ниже":"ge","не менее":"ge","от":"ge","выше":"gt","больше":"gt"}
 POST_LIMIT=re.compile(r"(?P<n>[0-9][0-9 ]*(?:[.,]\d{1,2})?|"+NUM+r")\s*(?P<currency>"+PRICE_CURRENCY+r")\s*(?:(?:это\s+)?(?:максимум|потолок|предел)|не больше)\b")
@@ -148,7 +148,7 @@ PRODUCT_NAMES = (
     "крипто про csp", "крипто про цсп", "anydesk", "кибер бэкап", "сканер вс",
     "мтс линк", "max patrol", "макс патрол", "microsoft 365",
     "microsoft office для дома и бизнеса", "office для дома и бизнеса", "офис для дома и бизнеса",
-    "энидеск", "анидеск", "кибер бекап",
+    "энидеск", "анидеск", "кибер бекап", "майкрософт 365",
 )
 _CANONICAL_NAMES = {
     "кибер бекап": "кибер бэкап",
@@ -419,9 +419,14 @@ def attributes(code,parts,start,role):
     values={}
     for i,p in enumerate(parts):
         if not p:continue
-        scope=code in ("I01","I04")
-        versions=[m.groups() for m in re.finditer(r"(?<![\w.])(\d+[.,]\d+)(?:\s*(r\d+))?(?![\w.])",p)
-                  if not NEGATIVE_LATER.match(p[m.end():]) and not re.search(r"без (?:переход\w*|обновлени\w*)\s+на\s+$",p[:m.start()])] if scope else []
+        versions = []
+        if code in ("I01", "I04"):
+            # Amounts with decimal separators must not replace the software version.
+            version_text = POST_LIMIT.sub(" ", LIMIT.sub(" ", expand_price_range(p)))
+            versions = [m.groups() for m in re.finditer(
+                r"(?<![\w.])(\d+[.,]\d+)(?:\s*(r\d+))?(?![\w.])", version_text
+            ) if not NEGATIVE_LATER.match(version_text[m.end():])
+                and not re.search(r"без (?:переход\w*|обновлени\w*)\s+на\s+$", version_text[:m.start()])]
         if versions:
             values["version"]=versions[-1][0].replace(",",".")
             if versions[-1][1]:values["release"]=versions[-1][1]
@@ -474,10 +479,10 @@ def attributes(code,parts,start,role):
             values["no_token"] = True
         if re.search(r"\bбез\s+(?:техподдерж\w*|сопровожд\w*|техническ\w* поддерж\w*)",p):
             values["no_support"]=True
-        if code=="I02":
+        if code in ("I02", "I04"):
             if "короб" in p:values["delivery"]="box"
             if "электрон" in p:values["delivery"]="electronic"
-        if code=="I05" and role=="addon" and i>=start:
+        if code=="I05" and role=="addon":
             for tag,pattern in (("concurrent",r"подключ\w*|concurrent|одновременн\w*\s+(?:сесси\w*|сеанс\w*|соединен\w*)"),("managed",r"управляем\w*\s+устройств|managed devices"),("namespace",r"namespace"),("workers",r"remote workers|удаленных\s+работников")):
                 if re.search(pattern,p):values["extension"]=tag
         if code == "I08":
@@ -535,6 +540,12 @@ TARIFF_SPELLINGS = {
 
 
 def repair_tariff(text, family):
+    if family == "I10":
+        return re.sub(
+            r"(?i)\bдля\s+([а-я]{5,6})\b",
+            lambda m: "для семьи" if name_token_matches(m[1].casefold(), "семьи", anchored=True) else m[0],
+            text,
+        )
     labels = TARIFF_SPELLINGS.get(family)
     if not labels:
         return text
@@ -549,7 +560,24 @@ def repair_tariff(text, family):
     return _NAME_WORD.sub(replace_token, text)
 
 
-def analyze(query,reply=None):
+def role_choice(parts):
+    return any(match[1] != match[2] for part in parts for match in SUPPLY_CHOICE.finditer(part))
+
+
+def dialogue_roles(parts, spans, family):
+    """The latest turn about the type of purchase owns that condition."""
+    for start, end in reversed(spans):
+        correction, scoped = marker_chunks(parts[start:end])
+        role_start = start + correction
+        prefix = parts[:start] + scoped
+        hits = roles(prefix, family, role_start, True)
+        active = prefix[role_start:]
+        if hits or role_choice(active) or any(OPEN_ROLE.search(part) for part in active):
+            return hits, roles(prefix, family, role_start, False), role_start, active
+    return {}, {}, 0, []
+
+
+def analyze(query,reply=None,*,replies=()):
     query=tariff_layout(query)
     # An intervening refusal of a subscription still identifies the Office edition.
     query = re.sub(r"\boffice\s*,?\s*(?:но\s+)?подписку не (?:хочу|хотим|нужно)\s*,?\s*(для дома и бизнеса)\b",
@@ -582,33 +610,41 @@ def analyze(query,reply=None):
         # reading without attaching the other product's conditions to it.
         return analyze(reply)
     initial = segments(repair_tariff(query, family))
-    raw = initial + (segments(repair_tariff(reply, family)) if reply else [])
+    raw = list(initial)
+    spans = [(0, len(initial))]
+    for turn in replies or ((reply,) if reply else ()):
+        start = len(raw)
+        raw.extend(segments(repair_tariff(tariff_layout(turn), family)))
+        spans.append((start, len(raw)))
     end,parts=marker_chunks(raw)
     if reply:end=max(end,len(initial))
-    strong=roles(parts,family,end,True)
-    base=roles(parts,family,end,False)
-    role=resolve_role(strong)
-    literal=resolve_role(base)
-    reply_role = role if reply else None
-    if reply and not strong:
-        strong=roles(parts,family,0,True)
-        role=resolve_role(strong)
-        literal=resolve_role(roles(parts,family,0,False))
+    if replies:
+        strong, base, role_start, role_parts = dialogue_roles(raw, spans, family)
+        role = resolve_role(strong)
+        literal = resolve_role(base)
+        reply_role = role if role_start >= len(initial) else None
+    else:
+        strong = roles(parts, family, end, True)
+        base = roles(parts, family, end, False)
+        role = resolve_role(strong)
+        literal = resolve_role(base)
+        reply_role = role if reply else None
+        role_parts = parts[end:]
+        if reply and not strong:
+            strong = roles(parts, family, 0, True)
+            role = resolve_role(strong)
+            literal = resolve_role(roles(parts, family, 0, False))
     attrs=attributes(family,parts,end,role)
-    if reply and family=="I05" and role=="addon" and "extension" not in attrs:
-        initial_start,initial_only=marker_chunks(initial)
-        if extension:=attributes(family,initial_only,initial_start,role).get("extension"):
-            attrs["extension"]=extension
     variant=variant_for(family,parts,end) or variant_for(family,parts,0)
     if family=="I06" and variant=="cloud" and not role and attrs.get("quantity",(None,))[0]=="gb":
         literal=role="subscription"
-    unresolved=any(OPEN_ROLE.search(p) for p in parts[end:])
-    supply_choice=any(match[1]!=match[2] for p in parts[end:] for match in SUPPLY_CHOICE.finditer(p))
+    unresolved = any(OPEN_ROLE.search(part) for part in role_parts)
+    supply_choice = role_choice(role_parts)
     if family=="I05" and role=="addon" and not variant:
         ask="variant"
     elif family=="I08" and (attrs.get("price_limit") or attrs.get("price_order")) and not variant and "quantity" not in attrs and not attrs.get("unconfirmed_total") and not attrs.get("billing_basis"):
         ask="billing"
-    elif supply_choice or (unresolved and not reply_role):
+    elif supply_choice or (unresolved and not reply_role and not (family == "I05" and role == "addon" and variant)):
         ask="role"
     elif len(strong)>1 and not role:
         ask="role"
@@ -1067,7 +1103,7 @@ def recover_unrecognized_name(query):
     return recovered_family_query(query) or spoken_name(query)
 
 
-def evaluate(db,query,*,reply=None,model=None,initial=None,need_proposal=None):
+def evaluate(db,query,*,reply=None,replies=(),model=None,initial=None,need_proposal=None):
     query = buyer_query(normalize_offer_request(query))
     if unrelated_short_name(query) and not reply:
         decision = result("empty", Reading(None, []))
@@ -1115,7 +1151,7 @@ def evaluate(db,query,*,reply=None,model=None,initial=None,need_proposal=None):
         from sku_request import qualified_sku
         decision=qualified_sku(db,original_query+(". "+reply if reply else ""),raw)
         if decision is not None:return dict(prior=prior,rules=decision,hybrid=decision,local=decision,trace={})
-    reading=analyze(query,reply=reply)
+    reading=analyze(query,reply=reply,replies=replies)
     text = norm(query)
     if not reply and not reading.explicit_original and is_catalog_title(original_query,raw["results"]):
         return dict(prior=prior,rules=prior,hybrid=prior,local=prior,trace={})
