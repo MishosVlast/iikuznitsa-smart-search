@@ -15,10 +15,11 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "Репозитор
 from storefront import StorefrontHandler, storefront_page, storefront_shell
 from web_c import CHOICES_SCHEMA, SELECTION_SCHEMA, UPGRADE_SCHEMA, active_result, main
 from web_b import REQUEST_ID, insert_result, read_event
+from search_b import EXPLICIT_ID
 from search_c import search
 from night_demo import advisor_addons, customer, option_card
 from night_inventory import target_specs
-from night_policy import analyze, needs_for, norm, plain_family_query
+from night_policy import analyze, needs_for, norm, plain_family_query, price_limit
 from showroom_provider import ShowroomProvider
 
 EXAMPLES = {
@@ -138,10 +139,13 @@ class LocalHandler(StorefrontHandler):
         super().send_page(status, **values)
 
     def submit_query(self, query, request_id):
+        if EXPLICIT_ID.search(query) and price_limit(norm(query)):
+            return self.advisor({"q": query})
         reading = analyze(query)
         if not reading.explicit_original:
             if reading.family:
-                needs_advice = bool(reading.role or reading.ask or reading.attrs.get("price_limit")
+                needs_advice = bool(reading.role or reading.ask or reading.variant or reading.attrs.get("platform")
+                                    or reading.attrs.get("price_limit")
                                     or reading.attrs.get("comparison") or reading.attrs.get("operating_system")
                                     or reading.attrs.get("no_token"))
             else:

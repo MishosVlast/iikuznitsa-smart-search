@@ -710,10 +710,50 @@ def directed_upgrade(db, query, upgrade, *, cross_grade=False, license_model="",
     return result
 
 
+def qualified_title(db, query):
+    """Resolve compact model and edition requests against available offer titles."""
+    text = REQUEST_PREFIX.sub("", query.strip()).casefold()
+    capacity = re.search(r"\b(\d+)\s*(?:тб|tb)\b", text)
+    edition = re.fullmatch(r"([a-z][a-z0-9 -]+) (standard|professional|enterprise)", text)
+    if capacity:
+        compact = text[:capacity.start()] + capacity[1] + "tb" + text[capacity.end():]
+        if not re.fullmatch(r"[\w -]+", compact):
+            return None
+        terms = compact.split()
+    elif edition:
+        terms = text.split()
+    else:
+        return None
+    if len(terms) < 2 or len(terms) > 12:
+        return None
+    cards = []
+    for sku, title in detail_candidates(db, terms, 0):
+        if edition and (not set(edition[1].split()) <= set(fragment_tokens(name_head(title)))
+                        or not re.search(r"\bверсии\s+" + edition[2] + r"\b", title, re.I)):
+            continue
+        title_words = set(re.findall(r"\w+", title.casefold()))
+        if not set(terms) <= title_words:
+            continue
+        row = db.execute(OFFER + " WHERE id=?", (sku,)).fetchone()
+        card, _ = verify(row, interpret("", sku))
+        if card:
+            cards.append(card)
+    if not cards:
+        return None
+    result = {"interpretation": {**interpret(""), "mode":"catalog_title", "target":query},
+              "candidate_count":0}
+    update_cards(result, cards)
+    result["choose_offer"] = len(cards) > 1
+    return result
+
+
 def search(db, query):
     query = normalize_offer_request(query)
     if not EXPLICIT_ID.match(query) and (literal := literal_title(db, query)):
         return literal
+    qualified = qualified_title(db, query)
+    if qualified:
+        return qualified
     package = upgrade_search.package_request(query)
     if package:
         clean, model, seats, invalid = package
