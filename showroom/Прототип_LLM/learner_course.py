@@ -15,6 +15,70 @@ COURSES = (
 )
 
 
+ENROLLED_QUESTION = "Кто уже зачислен на курс?"
+APPIUS = re.compile(r"\b(?:appius|аппиус)\b")
+STATUS = re.compile(
+    r"\b(?:заявк\w*|зачисл\w*|утвердил\w*|утвержд\w*|назначил\w*|назначен\w*|подтвердил\w*)"
+    r"|спис\w+ (?:ожидани\w*|слушател\w*|кандидат\w*)"
+)
+APPOINTMENT = (
+    r"(?:зачислил\w*|зачислен\w*|утвердил\w*|утвержден\w*|назначил\w*|назначен\w*"
+    r"|подтвердил\w*|подтвержден\w*)"
+)
+LISTENER = r"(?:слушател\w*|участник\w*|на курс\w*|учиться|как слушател\w*)"
+PENDING = re.compile(
+    r"спис\w+ (?:ожидани\w*|кандидат\w*)|резерв\w*|предварительн\w*"
+    r"|\bне\s+(?:был\w*\s+)?(?:зачисл\w*|утверд\w*|назнач\w*|подтверд\w*)"
+    r"|\b(?:отменил\w*|отменено|аннулировал\w*|исключил\w*|снял\w*|снят\w*)"
+)
+PERSON_GOAL = re.compile(
+    r"^([а-я]{3,25})\s+(?:(?:хочет|нужн\w*|изучает|осваивает|планирует|"
+    r"предстоит|будет|интересует\w*|долж\w*|занимается|отвечает)\b|[-–—:])\s*(.+)$"
+)
+
+
+def enrollment_request(text):
+    return bool(APPIUS.search(text) and STATUS.search(text) and TRAINING.search(text))
+
+
+def person_form(name):
+    # Match the common case endings of first names in the buyer's wording.
+    if name.endswith(("а", "я")):
+        return rf"{name[:-1]}(?:а|я|у|ю|ы|и|е|ой|ей)"
+    return rf"{name}(?:а|у|е|ом)?"
+
+
+def enrollment_course(db, text, reading, reply):
+    clauses = [part.strip() for part in re.split(r"[.;!?]|,\s*(?:а|но)\s+", norm(text))]
+    goals = {match[1]: match[2] for part in clauses if (match := PERSON_GOAL.fullmatch(part))}
+    confirmed = []
+    for name in goals:
+        person = person_form(name)
+        appointment = re.compile(
+            rf"\b{person}\b\s+(?:(?:уже|официально|отдельно|действительно)\s+)*"
+            rf"(?:{APPOINTMENT}|в (?:действующем )?списке слушателей)"
+            rf"|\b(?:{APPOINTMENT})\s+(?:(?:уже|официально|отдельно)\s+)*{person}\b"
+        )
+        for clause in clauses:
+            if PENDING.search(clause) and re.search(rf"\b{person}\b", clause):
+                if name in confirmed:
+                    confirmed.remove(name)
+                continue
+            if not appointment.search(clause):
+                continue
+            if (re.search(LISTENER, clause) or re.search(r"зачисл|списке слушателей", clause)) and name not in confirmed:
+                confirmed.append(name)
+    if reply:
+        named = [name for name in goals if re.fullmatch(person_form(name), norm(reply).strip(" .!"))]
+        if len(named) == 1:
+            confirmed = named
+    if len(confirmed) == 1:
+        return course_for(db, text, reading, goals[confirmed[0]], objective_is_confirmed=True)
+    answer = result("ask", reading)
+    answer.update(question=ENROLLED_QUESTION, needs_dialogue=True)
+    return answer
+
+
 def learner_request(text):
     if not (TRAINING.search(text) and INVITE.search(text) and MANAGER.search(text) and STAFF.search(text)):
         return False
@@ -23,7 +87,7 @@ def learner_request(text):
     return not re.search(rf"(?:{learns})\s+(?:сам\s+)?{MANAGER.pattern}|{MANAGER.pattern}\s+(?:{learns})", text)
 
 
-def course_for(db, text, reading, reply):
+def course_for(db, text, reading, reply, *, objective_is_confirmed=False):
     question = result("ask", reading)
     question["question"] = QUESTION
     if not reply:
@@ -33,6 +97,8 @@ def course_for(db, text, reading, reply):
     employee_goals = [c for c in goals if STAFF.search(c)]
     # Explicit assignments take precedence over another person's goals.
     stated = " ".join(employee_goals) if any(re.search(p,c) for c in employee_goals for _,_,p in COURSES) else " ".join(goals)
+    if objective_is_confirmed:
+        stated = norm(reply)
     eligible = re.sub(r"\bне\s+(?:нуж\w*\s+)?(?:управл\w*\s+проект\w*|электронн\w*\s+архив\w*|нормирован\w*\s+труд\w*)", "", stated)
     topics = [(sku, title) for sku,title,pattern in COURSES if re.search(pattern,eligible)]
     if len(topics)>1:
