@@ -20,7 +20,7 @@ from search_b import EXPLICIT_ID
 from search_c import search
 from night_demo import advisor_addons, customer, option_card
 from night_inventory import target_specs
-from night_policy import buyer_query, unrelated_short_name, analyze, literal_needs, needs_for, norm, plain_family_query, price_limit, recover_unrecognized_name
+from night_policy import buyer_query, unnamed_renewal, unrelated_short_name, analyze, literal_needs, needs_for, norm, plain_family_query, price_limit, recover_unrecognized_name
 from showroom_provider import ShowroomProvider
 from advisor_dialog import DIALOG_SCHEMA, DialogLimit, read_dialog, start_dialog
 
@@ -172,7 +172,7 @@ class LocalHandler(StorefrontHandler):
                                     or reading.attrs.get("no_token") or reading.attrs.get("version")
                                     or reading.attrs.get("year") or reading.attrs.get("scanner_version"))
             else:
-                needs_advice = bool(literal_needs(norm(query)) or needs_for(norm(query), expand=True, use_cache=True))
+                needs_advice = bool(unnamed_renewal(norm(query)) or literal_needs(norm(query)) or needs_for(norm(query), expand=True, use_cache=True))
             if needs_advice:
                 return self.advisor({"q": query})
         super().submit_query(query, request_id)

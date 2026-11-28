@@ -1181,10 +1181,23 @@ ACTIVE_ENTITLEMENT = re.compile(
 EXTENDED_TERM = re.compile(r"\bеще\s+(?:на\s+)?(?:один\s+)?(?:год|месяц|срок)\b")
 
 
+ENDPOINT = re.compile(
+    r"\b(?:рабоч\w*\s+(?:станци|компьютер|пк|мест)|конечн\w*\s+точ|"
+    r"(?:компьютер|ноутбук|пк)\w*\s+(?:сотрудник|офис)|корпоративн\w*\s+(?:пк|ноутбук|компьютер))"
+)
+PROTECTION = re.compile(r"\b(?:защит|антивирус)\w*")
+ENDING = re.compile(r"\b(?:истек|истеч|заканчива|конча|истека|подход\w* к концу)\w*")
+KEEP_PROTECTION = re.compile(r"\b(?:сохран|остав|продолж)\w*|без (?:смены|замены|перерыва)")
+EXTEND_PROTECTION = re.compile(r"\b(?:пролонгиров|пролонгаци)\w*|оплатить (?:защиту )?на следующ\w* (?:год|период)")
+DECLINED_RENEWAL = re.compile(r"\b(?:не (?:хотим |будем |нужно )?продл\w*|продл\w*[^.!?]{0,40}не (?:будем|нужно|хотим))")
+INSTALLED = re.compile(r"\b(?:установлен|покупали|использу|работает|стоит|действующ|действует)\w*")
+
+
 def unnamed_renewal(text):
     parts = segments(text)
     supply = roles(parts,None,0,True)
-    if not LICENCE_SUBJECT.search(text) or set(supply) & {"new","cross","upgrade","support","renew_support","addon"}:
+    endpoint = ENDPOINT.search(text) and PROTECTION.search(text)
+    if not (LICENCE_SUBJECT.search(text) or endpoint) or set(supply) & {"new","cross","upgrade","support","renew_support","addon"}:
         return False
     if any(matches(CANCEL_PURCHASE,part) for part in parts):
         return False
@@ -1192,6 +1205,13 @@ def unnamed_renewal(text):
     expiring = any(matches(LICENCE_EXPIRY,part) for part in parts)
     continuing = any(matches(KEEP_ENTITLEMENT,part) for part in parts)
     extension = EXTENDED_TERM.search(text) and any(matches(ACTIVE_ENTITLEMENT,part) for part in parts)
+    if endpoint and DECLINED_RENEWAL.search(text):
+        return False
+    if endpoint and any(matches(EXTEND_PROTECTION, part) for part in parts):
+        return True
+    if endpoint and any(matches(KEEP_PROTECTION, part) for part in parts):
+        if any(matches(ENDING, part) for part in parts) or (EXTENDED_TERM.search(text) and INSTALLED.search(text)):
+            return True
     return bool(explicit or continuing and (expiring or extension))
 
 
@@ -1257,6 +1277,25 @@ def evaluate(db,query,*,reply=None,replies=(),model=None,initial=None,need_propo
         decision=result("empty",reading)
         return dict(prior=prior,rules=decision,hybrid=decision,local=decision,trace={})
     if not reading.family:
+        if unnamed_renewal(text):
+            named = analyze(reply or "")
+            families = {family for family,pattern in ALIASES.items() if pattern.search(norm(reply or ""))}
+            reply_roles = roles(latest,named.family,0,True)
+            if named.family and len(families)==1 and not matches(OPEN_ROLE,norm(reply or "")):
+                if set(reply_roles) & {"new","cross","upgrade","addon","support","renew_support"}:
+                    return evaluate(db,reply)
+                scoped = evaluate(db, reply + ". Продление лицензии. " + query)["local"]
+                cards = [card for card in scoped["cards"]
+                         if set(card["params"].get("Тип лицензии",())) == ROLE_CATALOG["renew"]]
+                scoped = dict(scoped,action="pick" if cards else "empty",cards=cards,
+                              items=[card["id"] for card in cards])
+                decision = scoped
+            else:
+                decision = result("ask",reading,axis="product")
+                decision["question"] = "Какой продукт у вас уже установлен?"
+            decision["needs_dialogue"] = True
+            return dict(prior=prior, rules=decision, local=decision, hybrid=decision, trace={})
+
         expand=not any(raw.get(k) for k in ("results","candidate_queries","clarification","offer_question"))
         found = literal_needs(text) or needs_for(text, expand=expand)
         advised = False
@@ -1269,23 +1308,6 @@ def evaluate(db,query,*,reply=None,replies=(),model=None,initial=None,need_propo
             return dict(prior=prior, rules=decision if not advised else prior,
                         local=decision if not advised else prior, hybrid=decision,
                         trace={"need_model": advised})
-
-        if unnamed_renewal(text):
-            named = analyze(reply or "")
-            families = {family for family,pattern in ALIASES.items() if pattern.search(norm(reply or ""))}
-            reply_roles = roles(latest,named.family,0,True)
-            if named.family and len(families)==1 and not matches(OPEN_ROLE,norm(reply or "")):
-                if set(reply_roles) & {"new","cross","upgrade","addon","support","renew_support"}:
-                    return discovery_result(evaluate(db,reply)["local"])
-                scoped = evaluate(db, reply + ". Продление лицензии. " + query)["local"]
-                cards = [card for card in scoped["cards"]
-                         if set(card["params"].get("Тип лицензии",())) == ROLE_CATALOG["renew"]]
-                scoped = dict(scoped,action="pick" if cards else "empty",cards=cards,
-                              items=[card["id"] for card in cards])
-                return discovery_result(scoped)
-            decision = result("ask",reading,axis="product")
-            decision["question"] = "Какой продукт у вас уже установлен?"
-            return discovery_result(decision)
 
         details = latest
         explain = query
