@@ -12,6 +12,7 @@ from urllib.parse import parse_qs, urlsplit
 from uuid import uuid4
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "Репозиторий"))
+import advisor_speech
 from storefront import StorefrontHandler, storefront_page, storefront_shell
 from web_c import CHOICES_SCHEMA, SELECTION_SCHEMA, UPGRADE_SCHEMA, active_result, main
 from web_b import REQUEST_ID, insert_result, read_event
@@ -85,7 +86,7 @@ def advisor_page(params, catalog_uri, message="", *, provider=None, trace=None,
         history += f'<details class="consult-history"><summary>Предыдущие уточнения</summary><ol>{previous}</ol></details>'
     content = (f'<div class="advisor"><a href="/">← Поиск по каталогу</a><h1>Помощник по подбору</h1>'
                f'<p class="snapshot">Демонстрационный каталог · цены по снимку на 25 ноября 2026</p>{question}{examples}'
-               f'{history}{answer}</div><script>{VOICE_SCRIPT}</script>')
+               f'{history}{answer}</div><script data-transcribe="{int(advisor_speech.READY)}">{VOICE_SCRIPT}</script>')
     return storefront_shell(content, header_search, notice=f'<p role="alert">{escape(message)}</p>' if message else "")
 
 
@@ -242,6 +243,8 @@ class LocalHandler(StorefrontHandler):
         self.advisor({"q": EXAMPLES[key][1]})
 
     def do_POST(self):
+        if self.path == "/assist/transcribe":
+            return advisor_speech.transcribe(self)
         if self.path != "/assist":
             return super().do_POST()
         length = self.headers.get("Content-Length", "")

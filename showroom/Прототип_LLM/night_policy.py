@@ -1174,6 +1174,11 @@ KEEP_ENTITLEMENT = re.compile(
     r"|еще\s+(?:на\s+)?(?:один\s+)?(?:год|месяц|срок))\b"
 )
 LICENCE_SUBJECT = re.compile(r"\b(?:лицензи|антивирус|подписк|прав[ао]\b|программ|ключ)\w*")
+ACTIVE_ENTITLEMENT = re.compile(
+    r"\b(?:уже\s+(?:работа|установ|пользу|действу|есть)\w*"
+    r"|(?:действующ|текущ|нынешн)\w*\s+(?:лицензи|подписк|программ)\w*)"
+)
+EXTENDED_TERM = re.compile(r"\bеще\s+(?:на\s+)?(?:один\s+)?(?:год|месяц|срок)\b")
 
 
 def unnamed_renewal(text):
@@ -1186,7 +1191,8 @@ def unnamed_renewal(text):
     explicit = "renew" in supply
     expiring = any(matches(LICENCE_EXPIRY,part) for part in parts)
     continuing = any(matches(KEEP_ENTITLEMENT,part) for part in parts)
-    return bool(explicit or expiring and continuing)
+    extension = EXTENDED_TERM.search(text) and any(matches(ACTIVE_ENTITLEMENT,part) for part in parts)
+    return bool(explicit or continuing and (expiring or extension))
 
 
 def evaluate(db,query,*,reply=None,replies=(),model=None,initial=None,need_proposal=None):
