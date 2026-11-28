@@ -5,6 +5,7 @@ from decimal import Decimal
 
 from night_policy import ALIASES, WORD_NUM, analyze, attributes, norm, product_rows, result, segments, verified
 from night_addons import fetch
+from learner_course import learner_request, course_for
 from display_adapter import adapter_offer, mentions_pair
 from desktop_tasks import APPLICATIONS, desktop_task, task_offer
 
@@ -52,6 +53,8 @@ def compare_tariffs(db, ids, reading):
 
 def capability(text):
     text = norm(text)
+    if learner_request(text):
+        return "learner_course"
     ids = SKU.findall(text)
     if len(ids) >= 2 and (ALIASES["I05"].search(text) or KNOWN_TARIFF_SKUS.intersection(ids) and PRICE_COMPARISON.search(text)):
         return "tariff_comparison"
@@ -77,6 +80,8 @@ def capability(text):
 
 
 def decision_for(db, text, reading, kind, reply):
+    if kind == "learner_course":
+        return course_for(db, text, reading, reply)
     if kind == "tariff_comparison":
         ids = SKU.findall(text)
         if reply and len(SKU.findall(reply)) >= 2:
