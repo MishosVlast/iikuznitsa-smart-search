@@ -1,6 +1,7 @@
 """Two documented purchasing capabilities on the public catalogue snapshot."""
 import re
 from dataclasses import replace
+from decimal import Decimal
 
 from night_policy import ALIASES, WORD_NUM, analyze, attributes, norm, product_rows, result, segments, verified
 from night_addons import fetch
@@ -20,8 +21,38 @@ LINK_COUNT = re.compile(r"\b" + COUNT + QUALIFIERS + LINK)
 PEOPLE_COUNT = re.compile(r"\b" + COUNT + QUALIFIERS + PERSON)
 
 
+# Six-digit catalogue identifiers may be adjacent to SKU, № or punctuation.
+SKU = re.compile(r"(?<!\d)\d{6}(?!\d)(?!\s*(?:₽|руб|р\.))")
+KNOWN_TARIFF_SKUS = {"402265", "402266", "402267"}
+PRICE_COMPARISON = re.compile(r"сравн|сопостав|дешев|дорож|разниц|выгодн|отлич|цен|что дешевле")
+
+
+def compare_tariffs(db, ids, reading):
+    if len(ids) != 2 or ids[0] == ids[1]:
+        decision = result("empty", reading)
+        decision["empty_reason"] = "Для сравнения укажите два разных артикула тарифов AnyDesk."
+        return decision
+    cards = [fetch(db, sku) for sku in ids]
+    labels = []
+    for card in cards:
+        match = card and re.fullmatch(r"AnyDesk \(лицензия на 1 год\), (Solo|Standard|Advanced)", card["name"], re.I)
+        if not match:
+            decision = result("empty", reading)
+            decision["empty_reason"] = "Для сравнения нужны два доступных годовых тарифа AnyDesk с ценой в рублях. Проверьте артикулы."
+            return decision
+        labels.append(match[1])
+    prices = [Decimal(str(card["price"])) for card in cards]
+    cheaper = None if prices[0] == prices[1] else labels[prices.index(min(prices))]
+    decision = result("pick", reading, cards)
+    decision["tariff_comparison"] = (cheaper, abs(prices[0] - prices[1]))
+    return decision
+
+
 def capability(text):
     text = norm(text)
+    ids = SKU.findall(text)
+    if len(ids) >= 2 and (ALIASES["I05"].search(text) or KNOWN_TARIFF_SKUS.intersection(ids) and PRICE_COMPARISON.search(text)):
+        return "tariff_comparison"
     remote = re.search(r"удаленн\w* (?:доступ|подключени|поддержк|управлени)", text)
     if re.search(r"без anydesk|не (?:нужен |подходит )?anydesk", text):
         return None
@@ -40,6 +71,11 @@ def capability(text):
 
 
 def decision_for(db, text, reading, kind, reply):
+    if kind == "tariff_comparison":
+        ids = SKU.findall(text)
+        if reply and len(SKU.findall(reply)) >= 2:
+            ids = SKU.findall(reply)
+        return compare_tariffs(db, ids, reading)
     if re.search(r"(?:\bsku|\bартикул\w*|№|#)\s*\d", text):
         return None
     if kind == "sessions":

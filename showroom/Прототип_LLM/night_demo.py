@@ -233,7 +233,14 @@ def customer(db,params,*,embedded=False,provider=None,trace=None,save_selection=
         cards="".join(offer(k, True) for k in items)
         reason=REASON.get(answer["role"]) if sides["trace"].get("roles") or reply else None
         rationale=f"<p>{E(reason)}</p>" if reason else ""
-        summary=f'<section data-decision="pick"{proof_flag}><h2>Подходящие предложения</h2>{rationale}{note}<div class="grid">{cards}</div></section>'
+        heading_text = "Подходящие предложения"
+        if "tariff_comparison" in answer:
+            cheaper, difference = answer["tariff_comparison"]
+            heading_text = "Сравнение тарифов AnyDesk"
+            rationale = (f"<p>За год AnyDesk {E(cheaper)} дешевле на {money(difference)}.</p>"
+                         if cheaper else "<p>Годовая цена обоих тарифов одинакова. Разница — 0 ₽.</p>")
+            note = ""
+        summary=f'<section data-decision="pick"{proof_flag}><h2>{heading_text}</h2>{rationale}{note}<div class="grid">{cards}</div></section>'
         if target_for and (target := target_for(db, items + secondary)):
             url, label = target
             summary += f'<a class="target-link" href="{E(url)}">{E(label)} ↗</a>'
