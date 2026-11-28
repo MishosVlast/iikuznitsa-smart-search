@@ -7,13 +7,13 @@ import sqlite3
 
 from night_ten_live import parse
 from night_ten_live_v2 import SYSTEM, packet
-from role_gate_provider import CALL_LIMIT, send_checked
+from role_gate_provider import SHOWROOM_MAX_CALLS, send_checked
 
 
 class ShowroomProvider:
     def __init__(self, folder: Path, limit: int, *, wait=3.0, transport=send_checked):
-        if not 1 <= limit <= CALL_LIMIT:
-            raise ValueError(f"Model call limit must be in 1..{CALL_LIMIT}")
+        if not 1 <= limit <= SHOWROOM_MAX_CALLS:
+            raise ValueError(f"Model call limit must be in 1..{SHOWROOM_MAX_CALLS}")
         folder.mkdir(parents=True, exist_ok=True)
         self.folder = folder
         self.limit = limit

@@ -1,5 +1,7 @@
 """One fresh call per frozen product; read-only private catalog is never transmitted."""
 import argparse
+import os
+from pathlib import Path
 import concurrent.futures
 import hashlib
 import json
@@ -16,7 +18,8 @@ PROMPT = """Parse the synthetic buyer request, resolving corrections and inclusi
 Only return a JSON object with exactly three fields. order: min (cheapest), max (highest price), or clarify (compatibility of unnamed system cannot be established). op: le, lt, ge, gt, or none. amount: integer RUB or 0 if none. A withdrawn budget is none. Never invent facts."""
 def throttle(cooldown=0):
     # Shared across suites and processes. Never resend a failed request.
-    path=WORK/"rate.sqlite"
+    state = os.environ.get("STATE_DIRECTORY")
+    path = (Path(state) if state else WORK) / "rate.sqlite"
     while True:
         with sqlite3.connect(path) as db:
             db.execute("BEGIN IMMEDIATE")

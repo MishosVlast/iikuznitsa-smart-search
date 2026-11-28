@@ -290,5 +290,8 @@ if __name__ == "__main__":
     limit = int(os.environ.get("IIK_SHOWROOM_MODEL_CALLS", "0"))
     if limit:
         folder = Path(__file__).resolve().parents[1] / "_данные/витрина-softline/model-usage"
-        LocalHandler.provider = ShowroomProvider(folder, limit)
+        state = os.environ.get("STATE_DIRECTORY")
+        if state:
+            folder = Path(state) / "model-usage"
+        LocalHandler.provider = ShowroomProvider(folder, limit, wait=10.0 if state else 3.0)
     main(LocalHandler,(CHOICES_SCHEMA,SELECTION_SCHEMA,UPGRADE_SCHEMA,ADVISOR_SCHEMA,DIALOG_SCHEMA),__doc__)

@@ -2,6 +2,8 @@
 import fcntl
 import hashlib
 import json
+import os
+from pathlib import Path
 import sqlite3
 import subprocess
 from contextlib import closing
@@ -13,6 +15,7 @@ from scale300_live import complete
 OUT = PREVIOUS_OUT.parent / "role_gate"
 JOURNAL = OUT / "usage.sqlite"
 CALL_LIMIT = 60
+SHOWROOM_MAX_CALLS = 1000
 RUB_RESERVE = 3
 MAX_BYTES = 5800
 
@@ -38,7 +41,7 @@ def protected_request(doc, *, live=False):
 def send_checked(system, body, sha, live, *, out=None, max_tokens=2250, call_limit=CALL_LIMIT):
     out = OUT if out is None else out
     journal = out / "usage.sqlite"
-    if not 0 <= call_limit <= CALL_LIMIT:
+    if not 0 <= call_limit <= SHOWROOM_MAX_CALLS:
         raise ValueError("invalid call limit")
     if max_tokens!=2250 and not (2250<max_tokens<=3600 and len((system+body).encode())<=3300):
         raise ValueError("completion limit exceeds the per-call reserve")
@@ -70,11 +73,17 @@ def _send_unique(system, body, sha, journal, max_tokens=2250, call_limit=CALL_LI
             return {}, "budget", sha
         db.execute("INSERT INTO calls VALUES(?,?,?,NULL)", (sha, RUB_RESERVE, body))
     try:
-        token = subprocess.check_output(
-            ["/usr/bin/security", "find-generic-password", "-s", "iikuznitsa-yandex-ai-studio", "-w"],
-            stderr=subprocess.DEVNULL,
-        ).decode().strip()
-        folder = (OUT.parent / "folder-id").read_text().strip()
+        credential_dir = os.environ.get("CREDENTIALS_DIRECTORY")
+        if credential_dir:
+            credentials = Path(credential_dir)
+            token = (credentials / "model-key").read_text().strip()
+            folder = (credentials / "model-folder").read_text().strip()
+        else:
+            token = subprocess.check_output(
+                ["/usr/bin/security", "find-generic-password", "-s", "iikuznitsa-yandex-ai-studio", "-w"],
+                stderr=subprocess.DEVNULL,
+            ).decode().strip()
+            folder = (OUT.parent / "folder-id").read_text().strip()
         payload = complete(system, body, token, folder, max_tokens=max_tokens)
         payload["max_tokens"]=max_tokens
     except (OSError, ValueError, subprocess.SubprocessError) as exc:
