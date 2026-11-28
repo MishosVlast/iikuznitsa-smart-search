@@ -5,6 +5,7 @@ from decimal import Decimal
 
 from night_policy import ALIASES, WORD_NUM, analyze, attributes, norm, product_rows, result, segments, verified
 from night_addons import fetch
+from desktop_tasks import APPLICATIONS, desktop_task, task_offer
 
 OCR_SOURCE = "https://store.softline.ru/contentai/cr15-1s1w01-324027/"
 SESSION_SOURCE = "https://support.anydesk.com/docs/how-many-simultaneous-connections-are-included-with-my-license"
@@ -61,6 +62,8 @@ def capability(text):
                 and not re.search(r"не одновременно|по очереди|поочередно|входящ|не нужны? (?:две|два)", text)):
             return "sessions"
         return None
+    if task := desktop_task(text):
+        return task
     if re.search(r"купить сканер|нужен сканер|нанести текст|наложить текст|добавить надпись", text):
         return None
     if re.search(r"не (?:нуж\w* |надо )?распозна|без распознавания|не (?:нужен |нужна )?finereader", text):
@@ -78,6 +81,8 @@ def decision_for(db, text, reading, kind, reply):
         return compare_tariffs(db, ids, reading)
     if re.search(r"(?:\bsku|\bартикул\w*|№|#)\s*\d", text):
         return None
+    if kind in APPLICATIONS:
+        return task_offer(db, kind, text, reading) if not reading.family else None
     if kind == "sessions":
         if not reading.family:
             reading = analyze("AnyDesk. " + text)
