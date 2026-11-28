@@ -84,3 +84,7 @@ button.consult-entry { color:var(--wine); border:0; background:transparent; padd
 .tab { position:relative }
 .tab::after { content:""; position:absolute; left:0; bottom:-1px; width:80px; height:2px; background:var(--wine) }
 .target-link { display:inline-block; font-size:14px; margin:0 0 6px; text-underline-offset:3px }
+
+.voice-input { justify-self:start; white-space:nowrap }
+.voice-status { font-size:.875rem; color:#4b5260 }
+.voice-status:empty { display:none }

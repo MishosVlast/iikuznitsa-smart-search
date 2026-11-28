@@ -23,6 +23,8 @@ from night_policy import buyer_query, unrelated_short_name, analyze, literal_nee
 from showroom_provider import ShowroomProvider
 from advisor_dialog import DIALOG_SCHEMA, DialogLimit, read_dialog, start_dialog
 
+VOICE_SCRIPT = (Path(__file__).resolve().parents[1] / "Репозиторий/advisor_voice.js").read_text(encoding="utf-8")
+
 EXAMPLES = {
     "access": ("Удалённый доступ", "Ищем программу для доступа к рабочим компьютерам"),
     "renewal": ("Продление антивируса", "Kaspersky Small Office Security, 5 компьютеров, на год. Продолжить пользоваться, текущий ключ скоро кончается."),
@@ -83,7 +85,7 @@ def advisor_page(params, catalog_uri, message="", *, provider=None, trace=None,
         history += f'<details class="consult-history"><summary>Предыдущие уточнения</summary><ol>{previous}</ol></details>'
     content = (f'<div class="advisor"><a href="/">← Поиск по каталогу</a><h1>Помощник по подбору</h1>'
                f'<p class="snapshot">Демонстрационный каталог · цены по снимку на 25 ноября 2026</p>{question}{examples}'
-               f'{history}{answer}</div>')
+               f'{history}{answer}</div><script>{VOICE_SCRIPT}</script>')
     return storefront_shell(content, header_search, notice=f'<p role="alert">{escape(message)}</p>' if message else "")
 
 
