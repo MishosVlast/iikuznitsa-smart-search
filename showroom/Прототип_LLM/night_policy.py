@@ -1162,6 +1162,33 @@ def recover_unrecognized_name(query):
     return recovered_family_query(query) or spoken_name(query)
 
 
+LICENCE_EXPIRY = re.compile(
+    r"\b(?:лицензи|подписк|договор|ключ)\w*[^.!?]{0,45}"
+    r"\b(?:истека|заканчива|конча|подход\w* к концу)\w*"
+    r"|\b(?:истека|заканчива|конча)\w*[^.!?]{0,30}"
+    r"\b(?:лицензи|подписк|договор|ключ)\w*"
+)
+KEEP_ENTITLEMENT = re.compile(
+    r"\b(?:продолж\w*\s+(?:пользова|работа)\w*"
+    r"|(?:сохран|остав)\w*[^.!?]{0,35}(?:тот же|ту же|действующ|нынешн|текущ)"
+    r"|еще\s+(?:на\s+)?(?:один\s+)?(?:год|месяц|срок))\b"
+)
+LICENCE_SUBJECT = re.compile(r"\b(?:лицензи|антивирус|подписк|прав[ао]\b|программ|ключ)\w*")
+
+
+def unnamed_renewal(text):
+    parts = segments(text)
+    supply = roles(parts,None,0,True)
+    if not LICENCE_SUBJECT.search(text) or set(supply) & {"new","cross","upgrade","support","renew_support","addon"}:
+        return False
+    if any(matches(CANCEL_PURCHASE,part) for part in parts):
+        return False
+    explicit = "renew" in supply
+    expiring = any(matches(LICENCE_EXPIRY,part) for part in parts)
+    continuing = any(matches(KEEP_ENTITLEMENT,part) for part in parts)
+    return bool(explicit or expiring and continuing)
+
+
 def evaluate(db,query,*,reply=None,replies=(),model=None,initial=None,need_proposal=None):
     query = buyer_query(normalize_offer_request(query))
     if unrelated_short_name(query) and not reply:
@@ -1230,6 +1257,23 @@ def evaluate(db,query,*,reply=None,replies=(),model=None,initial=None,need_propo
             return dict(prior=prior, rules=decision if not advised else prior,
                         local=decision if not advised else prior, hybrid=decision,
                         trace={"need_model": advised})
+
+        if unnamed_renewal(text):
+            named = analyze(reply or "")
+            families = {family for family,pattern in ALIASES.items() if pattern.search(norm(reply or ""))}
+            reply_roles = roles(latest,named.family,0,True)
+            if named.family and len(families)==1 and not matches(OPEN_ROLE,norm(reply or "")):
+                if set(reply_roles) & {"new","cross","upgrade","addon","support","renew_support"}:
+                    return discovery_result(evaluate(db,reply)["local"])
+                scoped = evaluate(db, reply + ". Продление лицензии. " + query)["local"]
+                cards = [card for card in scoped["cards"]
+                         if set(card["params"].get("Тип лицензии",())) == ROLE_CATALOG["renew"]]
+                scoped = dict(scoped,action="pick" if cards else "empty",cards=cards,
+                              items=[card["id"] for card in cards])
+                return discovery_result(scoped)
+            decision = result("ask",reading,axis="product")
+            decision["question"] = "Какой продукт у вас уже установлен?"
+            return discovery_result(decision)
 
         details = latest
         explain = query
