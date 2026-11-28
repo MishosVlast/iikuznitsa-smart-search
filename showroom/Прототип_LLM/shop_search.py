@@ -252,6 +252,7 @@ SPOKEN = (
  ("касперский смол офис секьюрити","kaspersky small office security"),
  ("касперский смол офис секюрити","kaspersky small office security"),
  ("крипто про ссп","крипто про csp"),("крипто про csp","крипто про csp"),
+ ("макс патрол","max patrol"),
  ("анидеск","anydesk"),("энидеск","anydesk"),("андеск","anydesk"),
  ("кибер бэкап","кибер бэкап"),("сканер вс","сканер-вс"),
  ("kaspersky small office security","kaspersky small office security"),
@@ -266,7 +267,8 @@ def similarity(w, ref):
     return SequenceMatcher(None,w,ref,autojunk=False).ratio()
 
 @lru_cache(maxsize=1024)
-def spoken_name(query):
+def spoken_name(query, *, installed=False):
+    from catalog_terms import within_edits
     repairs = {"майкрасофт":"майкрософт","маикрасофт":"майкрософт","офес":"офис",
                "дамо":"дома","бизнаса":"бизнеса","палдление":"продление",
                "лецензия":"лицензия","облачныи":"облачный","еnterprise":"enterprise",
@@ -283,7 +285,11 @@ def spoken_name(query):
                 values=(raw,raw.translate(KEYS),raw.replace('c','с').replace('e','е'))
                 scores.append(max(similarity(v,ref) for v in values))
             score=sum(scores)/len(scores)
-            if (min(scores)>=.68 or (len(refs)>=4 and scores[0]==1 and sum(x>=.72 for x in scores)>=3)) and score>=(.76 if len(refs)>=4 and scores[0]==1 else .83 if len(refs)>1 else .84):
+            # In an installed-product answer, an exact first word can anchor
+            # two transcription errors in the adjacent, longer name word.
+            anchored = (installed and len(refs)==2 and scores[0]==1 and len(refs[1])>=6
+                        and within_edits(spans[i+1][0].casefold().strip(".,!?"),refs[1],2))
+            if (anchored or min(scores)>=.68 or (len(refs)>=4 and scores[0]==1 and sum(x>=.72 for x in scores)>=3)) and score>=(.76 if len(refs)>=4 and scores[0]==1 else .83 if len(refs)>1 else .84):
                 options.append((score,len(refs),replacement,spans[i].start(),spans[i+len(refs)-1].end()))
     if not options:return query
     score,n,word,a,b=max(options)

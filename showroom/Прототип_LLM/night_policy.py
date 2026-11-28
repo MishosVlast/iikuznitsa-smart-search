@@ -1159,7 +1159,8 @@ def discovery_choice(axis, query, clauses):
 
 
 def recover_unrecognized_name(query):
-    return recovered_family_query(query) or spoken_name(query)
+    installed = bool(re.search(r"\b(?:установлен|используем|пользуемся)\w*\b",norm(query)))
+    return recovered_family_query(query) or spoken_name(query,installed=installed)
 
 
 LICENCE_EXPIRY = re.compile(
@@ -1278,13 +1279,16 @@ def evaluate(db,query,*,reply=None,replies=(),model=None,initial=None,need_propo
         return dict(prior=prior,rules=decision,hybrid=decision,local=decision,trace={})
     if not reading.family:
         if unnamed_renewal(text):
-            named = analyze(reply or "")
-            families = {family for family,pattern in ALIASES.items() if pattern.search(norm(reply or ""))}
+            spoken = spoken_name(reply or "",installed=True)
+            named = analyze(spoken)
+            families = {family for family,pattern in ALIASES.items()
+                        if pattern.search(norm(reply or "")) or pattern.search(norm(spoken))}
             reply_roles = roles(latest,named.family,0,True)
-            if named.family and len(families)==1 and not matches(OPEN_ROLE,norm(reply or "")):
+            ambiguous = matches(OPEN_ROLE,norm(reply or "")) or re.search(r"\bто ли\b",norm(reply or ""))
+            if named.family and len(families)==1 and not ambiguous:
                 if set(reply_roles) & {"new","cross","upgrade","addon","support","renew_support"}:
-                    return evaluate(db,reply)
-                scoped = evaluate(db, reply + ". Продление лицензии. " + query)["local"]
+                    return evaluate(db,spoken)
+                scoped = evaluate(db, spoken + ". Продление лицензии. " + query)["local"]
                 cards = [card for card in scoped["cards"]
                          if set(card["params"].get("Тип лицензии",())) == ROLE_CATALOG["renew"]]
                 scoped = dict(scoped,action="pick" if cards else "empty",cards=cards,
