@@ -5,6 +5,7 @@ from decimal import Decimal
 
 from night_policy import ALIASES, WORD_NUM, analyze, attributes, norm, product_rows, result, segments, verified
 from night_addons import fetch
+from display_adapter import adapter_offer, mentions_pair
 from desktop_tasks import APPLICATIONS, desktop_task, task_offer
 
 OCR_SOURCE = "https://store.softline.ru/contentai/cr15-1s1w01-324027/"
@@ -62,6 +63,8 @@ def capability(text):
                 and not re.search(r"не одновременно|по очереди|поочередно|входящ|не нужны? (?:две|два)", text)):
             return "sessions"
         return None
+    if mentions_pair(text):
+        return "display_adapter"
     if task := desktop_task(text):
         return task
     if re.search(r"купить сканер|нужен сканер|нанести текст|наложить текст|добавить надпись", text):
@@ -81,6 +84,8 @@ def decision_for(db, text, reading, kind, reply):
         return compare_tariffs(db, ids, reading)
     if re.search(r"(?:\bsku|\bартикул\w*|№|#)\s*\d", text):
         return None
+    if kind == "display_adapter":
+        return adapter_offer(db, text, reading, reply)
     if kind in APPLICATIONS:
         return task_offer(db, kind, text, reading) if not reading.family else None
     if kind == "sessions":
