@@ -274,6 +274,9 @@ def customer(db,params,*,embedded=False,provider=None,trace=None,save_selection=
         label, button = ("Ваш ответ", "Уточнить") if answer["action"] == "ask" else ("Изменить условия", "Обновить подбор")
         summary += f'''<form class="consult-reply" method="{method}" action="{action}">{hidden}
 <label for="reply">{label}</label><input id="reply" name="reply" maxlength="400" required><button>{button}</button></form>'''
+    if answer.get("capability_note"):
+        source = E(answer["capability_source"])
+        summary = f'<p>{E(answer["capability_note"])} <a href="{source}">Описание и условия</a></p>' + summary
     if answer.get("spelling_prompt") and answer["items"]:
         summary=f'<p>{E(answer["spelling_prompt"])}</p>'+summary
     if answer.get("discovery") and answer["items"]:

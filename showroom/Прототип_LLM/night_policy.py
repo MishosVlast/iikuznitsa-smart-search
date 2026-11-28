@@ -1201,6 +1201,12 @@ def evaluate(db,query,*,reply=None,replies=(),model=None,initial=None,need_propo
         decision = result("empty", analyze(query))
         decision["purchase_cancelled"] = True
         return dict(prior=decision,rules=decision,hybrid=decision,local=decision,trace={})
+    from purchase_capabilities import capability, decision_for
+    combined = norm(" ".join((query, *(replies or ([reply] if reply else [])))))
+    kind = capability(combined)
+    if kind and (capability_answer := decision_for(db, combined, analyze(query, reply=reply, replies=replies), kind, replies[-1] if replies else reply)):
+        return dict(prior=capability_answer, rules=capability_answer, hybrid=capability_answer,
+                    local=capability_answer, trace={})
     from fragment_search import candidates
     from shop_search import index
     probe=query+(" :: "+reply if reply else "")

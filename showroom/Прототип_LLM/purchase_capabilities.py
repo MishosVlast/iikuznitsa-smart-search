@@ -1,0 +1,96 @@
+"""Two documented purchasing capabilities on the public catalogue snapshot."""
+import re
+from dataclasses import replace
+
+from night_policy import ALIASES, WORD_NUM, analyze, attributes, norm, product_rows, result, segments, verified
+from night_addons import fetch
+
+OCR_SOURCE = "https://store.softline.ru/contentai/cr15-1s1w01-324027/"
+SESSION_SOURCE = "https://support.anydesk.com/docs/how-many-simultaneous-connections-are-included-with-my-license"
+IMAGE = re.compile(r"фото|скан\w*|снимк|снимок|картинк|изображени|скриншот|\bjpe?g\b")
+TEXT = re.compile(r"текст|текста|букв|напечатан|перепечат|\bword\b|ворд|docx")
+EXTRACT = re.compile(r"распозна|извле|достать|вытащ|получ|скопир|копир|редактир|правк|перенес|перевес|преобраз|перепечат|оцифр|преврат|выдел|сделать")
+PARALLEL = re.compile(r"одновременн|параллельн|в одно (?:и то же )?время|разом|синхронно")
+COUNTS = {**WORD_NUM, "двум": 2, "двое": 2, "двоим": 2, "вдвоем": 2, "трое": 3}
+COUNT = r"(\d+|" + "|".join(COUNTS) + r")"
+LINK = r"(?:подключени|соединени|сесси|сеанс)"
+PERSON = r"(?:специалист|сотрудник|оператор|техник|администратор|инженер|пользовател|компьютер|клиент|рабоч\w+ мест|пк)"
+QUALIFIERS = r"\s+(?:(?:одновременн|параллельн|исходящ|удаленн|активн|разн)\w*\s+){0,3}"
+LINK_COUNT = re.compile(r"\b" + COUNT + QUALIFIERS + LINK)
+PEOPLE_COUNT = re.compile(r"\b" + COUNT + QUALIFIERS + PERSON)
+
+
+def capability(text):
+    text = norm(text)
+    remote = re.search(r"удаленн\w* (?:доступ|подключени|поддержк|управлени)", text)
+    if re.search(r"без anydesk|не (?:нужен |подходит )?anydesk", text):
+        return None
+    if ALIASES["I05"].search(text) or remote and not re.search(r"rustdesk|teamviewer|radmin|supremo|без anydesk", text):
+        if (PARALLEL.search(text) and re.search(LINK + "|" + PERSON + "|подключа|подключи", text)
+                and not re.search(r"не одновременно|по очереди|поочередно|входящ|не нужны? (?:две|два)", text)):
+            return "sessions"
+        return None
+    if re.search(r"купить сканер|нужен сканер|нанести текст|наложить текст|добавить надпись", text):
+        return None
+    if re.search(r"не (?:нуж\w* |надо )?распозна|без распознавания|не (?:нужен |нужна )?finereader", text):
+        return None
+    if re.search(r"\bfine\s*reader\b|файнридер|\bocr\b", text) or IMAGE.search(text) and TEXT.search(text) and EXTRACT.search(text):
+        return "ocr"
+    return None
+
+
+def decision_for(db, text, reading, kind, reply):
+    if re.search(r"(?:\bsku|\bартикул\w*|№|#)\s*\d", text):
+        return None
+    if kind == "sessions":
+        if not reading.family:
+            reading = analyze("AnyDesk. " + text)
+        if reading.family != "I05" or reading.role == "addon":
+            return None
+        counts = list(LINK_COUNT.finditer(text)) or list(PEOPLE_COUNT.finditer(text))
+        token = counts[-1][1] if counts else None
+        if reply and re.fullmatch(COUNT, norm(reply).strip(" .!")):
+            token = norm(reply).strip(" .!")
+        if token is None and re.search(r"\b(?:вдвоем|двое)\b", text):
+            token = "двое"
+        if token is None:
+            answer = result("ask", reading)
+            answer["question"] = "Сколько исходящих подключений должны работать одновременно?"
+            return answer
+        needed = int(token) if token.isdigit() else COUNTS[token]
+        limits = {"solo": 1, "standard": 1, "advanced": 2}
+        explanation = ("В AnyDesk Advanced включены два одновременных исходящих подключения. "
+                       "Solo и Standard включают по одному. Для двух подключений в Standard "
+                       "потребуется отдельно купить дополнительное подключение.")
+        # User and endpoint counts can occur alongside an explicit session count.
+        # A concurrency requirement has already been established above.
+        attrs = dict(reading.attrs)
+        if attrs.get("quantity", (None, None))[1] == needed:
+            attrs.pop("quantity")
+        filters = replace(reading, attrs=attrs)
+        cards = [c for c in product_rows(db, "I05")
+                 if limits.get(norm(c["name"]).split(", ")[-1], 0) >= needed > 0
+                 and verified(c, filters, "base")]
+        source = SESSION_SOURCE
+    else:
+        if reading.family:
+            return None
+        card = fetch(db, "324027")
+        attrs = attributes(None, segments(text), 0, None)
+        filters = replace(reading, attrs=attrs)
+        cards = []
+        if card and card["url"] == OCR_SOURCE and "finereader 15 standard" in norm(card["name"]):
+            # The catalogue labels this exact offer for individual purchasers.
+            description = db.execute("SELECT description FROM offers WHERE id=?", (card["id"],)).fetchone()[0]
+            row = dict(card, params={k:[v] for k,v in card["params"]}, description=description or "")
+            incompatible = re.search(r"mac\s?os|макос|linux|линукс|android|андроид|iphone|айфон|для (?:компани|организаци|офиса|юрлиц)|юридическ\w* лиц|корпоративн|рукопис|бесплатн|бизнеса|для предприятия|для работы в компании|\b(?:business|corporate)\b", text)
+            if not incompatible and verified(row, filters, "new"):
+                cards.append(row)
+        explanation = ("FineReader 15 Standard распознаёт печатный текст на фото и сканах. "
+                       "Результат можно скопировать в Word и редактировать. "
+                       "Эта годовая поставка для Windows рассчитана на физическое лицо.")
+        source = OCR_SOURCE
+    answer = result("pick" if cards else "empty", filters, cards)
+    answer["capability_note"] = explanation
+    answer["capability_source"] = source
+    return answer

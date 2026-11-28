@@ -150,6 +150,9 @@ class LocalHandler(StorefrontHandler):
     def submit_query(self, query, request_id):
         if EXPLICIT_ID.search(query) and price_limit(norm(query)):
             return self.advisor({"q": query})
+        from purchase_capabilities import capability
+        if capability(query):
+            return self.advisor({"q": query})
         corrected = buyer_query(query)
         if unrelated_short_name(corrected):
             return self.advisor({"q": query})
