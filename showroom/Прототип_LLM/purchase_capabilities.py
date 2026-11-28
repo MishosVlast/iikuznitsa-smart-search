@@ -30,6 +30,46 @@ KNOWN_TARIFF_SKUS = {"402265", "402266", "402267"}
 PRICE_COMPARISON = re.compile(r"сравн|сопостав|дешев|дорож|разниц|выгодн|отлич|цен|что дешевле")
 
 
+APPIUS_COURSES = {
+    "499946": "Ведение электронного архива",
+    "499950": "Система управления проектами",
+}
+COURSE_DURATION = re.compile(r"\b(\d+)\s+ак\.\s*час(?:а|ов)?\b")
+DURATION_QUESTION = re.compile(
+    r"длительност|продолжительност|\bдлится\b|\bдлятся\b|час\w*|короче|дольше"
+    r"|времени|быстрее|займет|займут"
+)
+
+
+def compare_course_duration(db, ids, reading):
+    cards = []
+    hours = {}
+    for sku in ids:
+        card = fetch(db, sku)
+        if not card or card["url"] != f"https://store.softline.ru/appius/-{sku}/":
+            continue
+        cards.append(card)
+        duration = COURSE_DURATION.search(norm(card["name"]))
+        if duration:
+            hours[sku] = int(duration[1])
+
+    answer = result("pick" if cards else "empty", reading, cards)
+    if not cards:
+        answer["empty_reason"] = "Карточки этих курсов APPIUS недоступны в демонстрационном каталоге."
+        return answer
+    if len(hours) != 2:
+        note = "В каталоге не удалось подтвердить длительность обоих курсов."
+    else:
+        shortest, longest = sorted(ids, key=hours.__getitem__)
+        difference = hours[longest] - hours[shortest]
+        if difference:
+            note = (f"Курс «{APPIUS_COURSES[shortest]}» (арт. {shortest}) короче на "
+                    f"{difference} ак. ч. ({hours[shortest]} против {hours[longest]} ак. ч.).")
+        else:
+            note = f"Оба курса занимают по {hours[shortest]} ак. ч."
+    return dict(answer, capability_note=note, capability_source=cards[0]["url"])
+
+
 def compare_tariffs(db, ids, reading):
     if len(ids) != 2 or ids[0] == ids[1]:
         decision = result("empty", reading)
@@ -58,6 +98,8 @@ def capability(text):
     if learner_request(text):
         return "learner_course"
     ids = SKU.findall(text)
+    if len(ids) == 2 and set(ids) == APPIUS_COURSES.keys() and DURATION_QUESTION.search(text):
+        return "course_duration"
     if len(ids) >= 2 and (ALIASES["I05"].search(text) or KNOWN_TARIFF_SKUS.intersection(ids) and PRICE_COMPARISON.search(text)):
         return "tariff_comparison"
     remote = re.search(r"удаленн\w* (?:доступ|подключени|поддержк|управлени)", text)
@@ -82,6 +124,8 @@ def capability(text):
 
 
 def decision_for(db, text, reading, kind, reply):
+    if kind == "course_duration":
+        return compare_course_duration(db, SKU.findall(text), reading)
     if kind == "appius_enrollment":
         return enrollment_course(db, text, reading, reply)
     if kind == "learner_course":
