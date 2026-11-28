@@ -338,6 +338,8 @@ def roles(parts,family,start,implicit):
             row=[x for x in row if x!="renew"]
         for k in row:
             admitted.setdefault(k,[]).append(i)
+    if family == "I03" and set(admitted) <= {"subscription", "renew"} and keeping_expiring_protection(parts[start:]):
+        admitted = {"renew": [len(parts) - 1]}
     if family!="I06" and "renew_support" in admitted:
         admitted.setdefault("support",[]).extend(admitted.pop("renew_support"))
     if family=="I05":
@@ -1194,14 +1196,33 @@ DECLINED_RENEWAL = re.compile(r"\b(?:не (?:хотим |будем |нужно 
 INSTALLED = re.compile(r"\b(?:установлен|покупали|использу|работает|стоит|действующ|действует)\w*")
 
 
+# Expiry and the decision to keep coverage often occur in separate sentences.
+COVERAGE = re.compile(r"\b(?:защит|лицензи|подписк|ключ|антивирус|срок)\w*|\bправа?\b")
+CONTINUE_COVERAGE = re.compile(
+    r"\b(?:ту же|та же|той же|тот же|этой же|прежн\w*|остав\w*|сохран\w*|продолжа\w*)"
+    r"|без (?:смены|замены|перерыва)|еще (?:на )?(?:один )?(?:год|12 месяцев)"
+)
+
+
+def keeping_expiring_protection(parts):
+    current = [p for p in parts if not PAST.search(p) or STRONG_NOW.search(p)]
+    if any(matches(IMPLICIT["new"], p) or DECLINED_RENEWAL.search(p)
+           or re.search(r"\bне (?:хотим |будем )?(?:остав|сохран|продолжа)\w*", p) for p in current):
+        return False
+    expires = any(matches(ENDING, p) and (COVERAGE.search(p) or ALIASES["I03"].search(p)) for p in current)
+    return expires and any(matches(CONTINUE_COVERAGE, p) for p in current)
+
+
 def unnamed_renewal(text):
     parts = segments(text)
     supply = roles(parts,None,0,True)
     endpoint = ENDPOINT.search(text) and PROTECTION.search(text)
-    if not (LICENCE_SUBJECT.search(text) or endpoint) or set(supply) & {"new","cross","upgrade","support","renew_support","addon"}:
+    if not (LICENCE_SUBJECT.search(text) or PROTECTION.search(text)) or set(supply) & {"new","cross","upgrade","support","renew_support","addon"}:
         return False
     if any(matches(CANCEL_PURCHASE,part) for part in parts):
         return False
+    if PROTECTION.search(text) and keeping_expiring_protection(parts):
+        return True
     explicit = "renew" in supply
     expiring = any(matches(LICENCE_EXPIRY,part) for part in parts)
     continuing = any(matches(KEEP_ENTITLEMENT,part) for part in parts)
